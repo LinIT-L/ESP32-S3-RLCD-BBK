@@ -21,7 +21,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VER_H = os.path.join(ROOT, "components/system/os/include/lintos_version.h")
-CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
+CHANGELOG = os.path.join(ROOT, "docs/CHANGELOG.md")   # ★ 2026-12-12: 实际位置是 docs/，原路径漏了 docs/ ⇒ 必然 FileNotFoundError
 GIT = "/opt/homebrew/bin/git" if os.path.exists("/opt/homebrew/bin/git") else "git"
 
 

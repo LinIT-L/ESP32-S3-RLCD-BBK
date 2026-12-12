@@ -27,15 +27,15 @@
 /* ===== 对外版本 (只往 外面 推送时改) ===== */
 #include <stdint.h>
 
-#define LINTOS_VERSION_PUBLIC  "2.2"
+#define LINTOS_VERSION_PUBLIC  "2.3"
 
 /* ===== 内部版本 (自测用, 小步走) ===== */
 #define LINTOS_VERSION_MAJOR   2
-#define LINTOS_VERSION_MINOR   2
+#define LINTOS_VERSION_MINOR   3
 #define LINTOS_VERSION_PATCH   0
-#define LINTOS_VERSION_STR     "2.2.0"    /* 内部三段: 主.次.修订 */
-#define LINTOS_VERSION_DATE    "2026-11-22"
-#define LINTOS_VERSION_NAME    "MP3 \xe6\x92\xad\xe6\x94\xbe\xe5\xb4\xa9\xe6\xba\x83\xe4\xbf\xae\xe5\xa4\x8d + \xe4\xb8\xa4\xe4\xbb\xa3\xe5\xb0\x8f\xe6\x99\xba\xe4\xb8\x80\xe4\xbd\x93\xe7\x89\x88\xe5\x85\xbc\xe5\xae\xb9 + \xe5\xb4\xa9\xe6\xba\x83\xe6\x97\xa5\xe5\xbf\x97\xe8\x87\xaa\xe7\x95\x99\xe8\xaf\x81"  /* 本次迭代主题: 2.1 性能监视器 + 应用商店与内存优化 */
+#define LINTOS_VERSION_STR     "2.3.0"    /* 内部三段: 主.次.修订 */
+#define LINTOS_VERSION_DATE    "2026-12-12"
+#define LINTOS_VERSION_NAME    "\xe5\xb0\x8f\xe6\x99\xba\xe5\xbc\x80\xe5\x85\xb3\xe7\x89\x88\xe5\xbc\x95\xe8\x84\x9a\xe6\x95\xb4\xe5\xae\x9a + LTC2954 \xe7\x9c\x9f\xe6\x96\xad\xe7\x94\xb5 + \xe7\x94\xb5\xe6\xba\x90\xe9\x94\xae\xe4\xbf\xae\xe5\xa4\x8d"  /* 本次迭代主题: 2.1 性能监视器 + 应用商店与内存优化 */
 
 /* ===== 取用接口 (实现: kernel/os_version.c) ===== */
 const char *os_version_public(void);  /* 对外: "1.3" */
