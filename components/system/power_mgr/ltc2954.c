@@ -5,14 +5,14 @@
  *   power_mgr_off() 那一条（停射频 → 关音频 → GPS 停靠 → 卸 SD → 关屏 → 深睡），
  *   本模块只在 power_mgr_off() 的**末尾**补一步"真断电"。
  *
- * 时序(★ 2026-11-28 四版本: KILL/INT 脚从 board_pins 动态取, S1_4=44/1):
- *   ① 开机 ltc2954_init(): KILL(GPIO44) = 开漏输出 + 释放(高) → 上电绝不断电
- *      ★ 有 0x68(DS3231) 才配脚: 无时钟 = S1_1 老版(无 2954) = 不碰, 走深睡。
- *   ② /INT 实物接 GPIO1, **由 input.c 当普通电源键轮询**(btn_pwr=1)做 0.5s/2s 判定;
+ * 时序(★ 2026-12-12 按 Netlist_Schematic1_7: KILL/INT 从 board_pins 动态取, 开关版=15/8):
+ *   ① 开机 ltc2954_init(): KILL(GPIO15) = 开漏输出 + 释放(高) → 上电绝不断电
+ *      ★ 板型表 pwr_kill>=0 就配脚(小智开关版焊了 2954); 其他板型早退、一个脚都不碰。
+ *   ② /INT 实物接 GPIO8, **由 input.c 当普通电源键轮询**(btn_pwr=8)做 0.5s/2s 判定;
  *      本模块既不配置也不消费这个脚 —— 一个脚不能两个主人, 且"按下即断电"体验等于重启。
  *   ③ 2s 长按 → 关机确认框 → power_mgr_off():
  *      快速收尾(音频/功放/震动/屏 Sleep In/日志落盘/SD 卸载, ~260ms) → ltc2954_power_cut()
- *   ④ ltc2954_power_cut() → KILL(GPIO44) 拉低 → LTC2954 断开系统电源(不再走到深睡)
+ *   ④ ltc2954_power_cut() → KILL(GPIO15) 拉低 → LTC2954 断开系统电源(不再走到深睡)
  *      若 800ms 内没断（未接硬件/开关关闭），power_mgr 回落深睡兜底。
  *
  * 电气约定（与 LTC2954 数据手册一致）:
@@ -20,7 +20,7 @@
  *   芯片拉低 EN 完成断电。因此:
  *     · 空闲/安全电平 = **高（开漏释放）**，绝不主动驱动高电平（避免与外部上拉打架）
  *     · 触发断电     = 拉低并保持 CUT_HOLD_MS
- *   /INT(GPIO1) 是 2954 的按键镜像输出, 由 input.c 当电源键读; 本模块不碰（见 ②）。
+ *   /INT(GPIO8) 是 2954 的按键状态输出, 由 input.c 当电源键读; 本模块不碰（见 ②）。
  */
 #include "ltc2954.h"
 
@@ -54,10 +54,9 @@ static bool s_enabled  = false;   /* 设置页开关（NVS） */
 static bool s_force    = false;   /* ★ 本次关机强制真断电（确认框点的确认，不落盘） */
 
 /* ---- 板型冲突检查 ----
- * 任务要求"检查两个 GPIO 是否与现有工程功能冲突"。
- * 事实: 三张板型表里 ——
- *   小智一体版: tp_rst=6, gps_tx=41, chrg=-1, /INT=GPIO1, KILL=GPIO44 ⇒ 44 在固件视角空闲
- *   微雪原版 / 标准扩展版  : tp_rst=2, gps_tx=43 ⇒ 仍需逐脚比对
+ * 事实: 板型表里 ——
+ *   小智开关版: /INT=GPIO8(电源键) · KILL=GPIO15 · 其余功能脚与该板字段已逐个比对
+ *   微雪 / 标准扩展 / 微雪触摸: pwr_kill=-1 ⇒ ⓪ 已早退, 不会走到这里
  * 所以不能写死"永远可用"：换板后必须自动让位，绝不能去抢触摸复位脚或 GPS 的 TX。
  * 这里把 board_pins_t 里所有"功能脚"字段逐个比对，命中即判冲突并整体禁用本模块。 */
 static bool pin_used_by_board(const board_pins_t *bp, int pin)
@@ -162,7 +161,7 @@ esp_err_t ltc2954_init(void)
     const bool c_kill = pin_used_by_board(bp, ltc2954_kill_pin());
     if (c_kill) {
         s_hw_ok = false;
-        /* 只检查 KILL: /INT(GPIO1) 归 input.c, 本模块从不碰它, 无需判冲突 */
+        /* 只检查 KILL: /INT(GPIO8) 归 input.c, 本模块从不碰它, 无需判冲突 */
         ESP_LOGW(TAG, "GPIO%d 与当前板型[%s]冲突 (KILL:%s 占用=%s)"
                       " ⇒ 硬件关机功能禁用, 不触碰该引脚",
                  ltc2954_kill_pin(), bp ? bp->name : "?",
@@ -174,27 +173,11 @@ esp_err_t ltc2954_init(void)
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    /* ---- ①.5 两代小智的分辨: ★ 靠时钟芯片(0x68)自动切换 ----
-     * 三份权威网表: S1_1(老,无 2954/无 DS3231, 电源键 SW1.1→GPIO1);
-     *   S1_4(关机版, 有 2954 U6 + DS3231 U1, KILL=U6.8→GPIO44, /INT→GPIO1)。
-     * 2954 无可探通道, DS3231 可 I2C 问 0x68, 两片永远同板出现
-     * ⇒ **以时钟芯片为判据**: 没 0x68 = S1_1 老版 = 不碰 KILL, 关机走深睡;
-     *   有 0x68 = S1_4 关机版 = 拉 KILL 真断电。两版电源键同为 GPIO1, 无需切换。
-     * ⚠ 首探可能因触摸总线还没建好而漏（见 hw_cfg.h 对 hw_cfg_note_rtc 的说明），
-     *   所以这里只"暂不启用"、不清除引脚可用性；4 秒后 svc_rtc 挂上芯片会回调
-     *   ltc2954_autoconf_from_rtc() 补配引脚并启用，不会把新版永久判成旧版。 */
+    /* ---- ①.5 小智开关版**焊了** LTC2954 (Netlist_Schematic1_7_2026-12-12) ----
+     *   U5.5 /INT → GPIO8(电源键, input 层轮询) · U5.8 KILL → GPIO15(R8 100k 上拉)
+     *   ⇒ 板型表 pwr_kill>=0 就说明有 2954, 直接启用; 无 2954 的板型在 ⓪ 已早退。
+     * ⛔ 不要再拿 0x68/停产 之类的判据关掉它: 关掉后关机只是深睡, 电池还挂着。 */
     s_pin_ok = true;
-    /* ★ 2026-11-28 四版本全自动: 用 hw_cfg_has_ltc2954() 统一判据
-     *   小智看 0x68(RTC 印记): 有=S1_4关机版, 无=S1_1老版。无用户开关。
-     *   非小智板这里是 false, 但 ⓪ 已按 pwr_kill<0 早退, 不会走到这。 */
-    /* ★ 2026-12-02: 关机版(S1_4)已停产 ⇒ 全系无 LTC2954, 这里恒早退。
-     *   原判据 hw_cfg_has_ltc2954() 已删除(曾是恒 true/false 的空接口)。 */
-    if (true) {
-        s_enabled = false;
-        ESP_LOGW(TAG, "判定本板无 LTC2954 (小智老版 S1_1) ⇒ "
-                      "KILL GPIO%d 不驱动, 关机走休眠模拟", ltc2954_kill_pin());
-        return ESP_ERR_NOT_SUPPORTED;
-    }
 
     /* ---- ② KILL 脚: 开漏输出 + 内部上拉 = 安全电平(高) ----
      * ⚠ 两条都是必须的，少一条就可能是"莫名其妙断电"或"关不掉机":
@@ -207,15 +190,14 @@ esp_err_t ltc2954_init(void)
     if (err != ESP_OK) return err;
 
     s_hw_ok   = true;
-    /* ★ 2026-11-22 linit: 走到这里说明**已识别到时钟芯片(0x68)** ⇒ 这块板就是
-     *   带 LTC2954 的 S1_4 ⇒ 硬件关机自动开启，不再从 NVS 读、也不再让用户手选。
-     *   没有时钟的旧版在前面 ①.5 就 return 了，不会到这里。 */
+    /* ★ 2026-12-12: 走到这里 = 板型表里有 KILL 脚(小智开关版焊了 2954) ⇒ 硬件关机自动开启,
+     *   不再读 NVS、也不让用户手选。 */
     s_enabled = true;
 
     ESP_LOGI(TAG, "初始化完成: KILL=GPIO%d(开漏, 安全电平=释放/高) | /INT=GPIO%d(归 input.c "
                   "当电源键, 本模块不接管) | 板型=%s | 硬件关机=%s",
              ltc2954_kill_pin(), ltc2954_int_pin(), bp ? bp->name : "?",
-             s_enabled ? "自动开启(已识别时钟芯片)" : "关闭");
+             s_enabled ? "自动开启(本板焊有 LTC2954)" : "关闭");
     return ESP_OK;
 }
 

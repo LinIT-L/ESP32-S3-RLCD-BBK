@@ -1,14 +1,13 @@
-/* ltc2954.h — LTC2954 硬件电源开关控制器集成 (2026-11-13)
+/* ltc2954.h — LTC2954 硬件电源开关控制器集成
  *
- * ★ 四版本定案接法(2026-11-28, 以三份权威网表为准):
- *   S1_4 关机版: U6.2 /PB ← SW1 (机械开机); U6.5 /INT → GPIO1; U6.8 KILL → GPIO44
- *                + U1 DS3231(0x68)  ⇒ 有 0x68 才拉 KILL 真断电
- *   S1_1 老版  : SW1.1 → GPIO1 电源键; 无 2954 / 无 DS3231 ⇒ 不碰 KILL, 关机走深睡
- *   微雪 / 标准: 无 2954 (pwr_kill=-1) ⇒ 本模块整体禁用
- *   ⚠ KILL/INT 脚号从 board_pins 表动态取(ltc2954_kill_pin/int_pin), 不写死。
+ * ★ 2026-12-12 接线以 Netlist_Schematic1_7 为准(小智开关版, 也是目前唯一有 2954 的板型):
+ *   U5.2 /PB ← SW1 (纯机械开机, 不进 MCU)
+ *   U5.5 /INT → **GPIO8**  (按键状态, 开漏 + R16 4.7k 上拉, 由 input.c 当电源键轮询)
+ *   U5.8 KILL → **GPIO15** (R8 100k 上拉; 固件拉低 >512ms ⇒ 芯片断 EN ⇒ 真断电)
+ *   微雪 / 标准扩展 / 微雪触摸: 无 2954 (pwr_kill=-1) ⇒ 本模块整体禁用
+ *   ⚠ KILL/INT 脚号一律从 board_pins 表动态取, 不写死。
  *
- * 本模块不接管 /INT: 两版小智电源键都是 GPIO1, 由 input.c 当普通电源键轮询
- *   (开漏低有效 + 内部上拉, "低=按下"语义不变, 长短按 0.5s/2s 判定不变)。
+ * 本模块不接管 /INT: 电源键由 input.c 当普通电源键轮询(0.5s/2s 判定),
  *   本模块若再去配置/轮询同一个脚, 只会和 input.c 抢所有权。
  *
  * ⛔ 历史结论留档(避免重犯):
@@ -36,10 +35,10 @@
 extern "C" {
 #endif
 
-/* ---- 引脚（★ 2026-11-15 按新小智板网表确定） ---- */
-/* ★ 2026-11-28 四版本改造: KILL/INT 脚从 board_pins 表**动态取**, 不再编译期写死。
- *   小智 S1_4 关机版: KILL=GPIO44(/INT=GPIO1); 微雪/标准无 2954 ⇒ 表里为 -1。
- *   ⚠ S1_4 的 GPIO42 是电源节点(AO3415A 漏极 + VSYS_IN), 绝不能当 KILL 拉低。 */
+/* ---- 引脚（★ 2026-12-12 按 Netlist_Schematic1_7 确定） ---- */
+/* KILL/INT 脚从 board_pins 表**动态取**, 不编译期写死。
+ *   小智开关版: KILL=GPIO15 / INT=GPIO8; 微雪/标准无 2954 ⇒ 表里为 -1。
+ *   ⚠ GPIO15 平时靠 R8 100k 上拉保持高, 只有关机那一刻才由固件主动拉低。 */
 #include "board_pins.h"
 static inline int ltc2954_kill_pin(void) {
     const board_pins_t *bp = board_pins_get();
@@ -50,10 +49,8 @@ static inline int ltc2954_int_pin(void) {
     return bp ? bp->pwr_int : -1;
 }
 
-/* /INT 接线记录(不接管): 两版小智电源键都是 GPIO1 ——
- *   S1_1(老): SW1.1→U2.39(IO1) 直连;
- *   S1_4(关机版): U6.5(/INT)→U2.39(IO1), 由 input.c 当电源键轮询。
- *   本模块不配置/不读取它, 一个脚不能两个主人。 */
+/* /INT 接线记录(不接管): 小智开关版的电源键状态从 U5.5 送到 GPIO8,
+ *   由 input.c 当电源键轮询。本模块不配置/不读取它, 一个脚不能两个主人。 */
 
 
 /* ---- NVS（沿用设置页现有 namespace，不新建） ---- */

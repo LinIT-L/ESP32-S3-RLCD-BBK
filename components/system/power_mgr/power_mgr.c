@@ -29,7 +29,7 @@
 
 #include "nv.h"     /* 复位历史落 NVS (供 remcon rst 取证) */
 #include "power_mgr.h"
-#include "ltc2954.h"     /* ★ 2026-11-13: LTC2954 硬件关机 (GPIO42 KILL / GPIO44 INT) */
+#include "ltc2954.h"     /* ★ 2026-12-12: LTC2954 硬件关机 (KILL=GPIO15 / /INT=GPIO8, 网表为准) */
 #include "svc_rtc.h"     /* ★ 2026-11-20: 关机前把系统时间写回 DS3231MZ+ */
 #include "svc_log.h"     /* ★ 2026-11-29: 关机/深睡前日志落盘 (svc_log_flush_once) */
 #include "st7305.h"
@@ -725,12 +725,11 @@ void power_mgr_off(int origin)
             KEEP_PIN(bp->codec_sda); KEEP_PIN(bp->codec_scl);
             KEEP_PIN(bp->sd_clk);  KEEP_PIN(bp->sd_cmd);  KEEP_PIN(bp->sd_d0);
             KEEP_PIN(bp->sd_cs);   KEEP_PIN(bp->sd_sck);  KEEP_PIN(bp->sd_mosi); KEEP_PIN(bp->sd_miso);
-            /* ★★★ 2026-11-13 LTC2954: 这两个脚必须留在白名单。
-             *   ★ 2026-11-27 临时测试固件(Schematic1_4): KILL=GPIO44(>21)、INT=GPIO1(≤21)。
-             *   KILL 现在 >21 不会被 isolate，但仍在白名单保证上拉不被关；
-             *   INT=GPIO1 ≤21 会被 rtc_gpio_isolate 切断 → 必须在白名单(且本来就是 PWR_KEY)。
-             *   ⚠ 语义不变: 少加任一脚可能让 KILL 断电失效或电源键读不到。
-             *   ⚠ 冲突板型上这两个脚本来就在白名单里，重复加入无副作用。 */
+            /* ★★★ LTC2954: 这两个脚必须留在白名单(深睡前会关其它脚的上下拉/隔离)。
+             *   ★ 2026-12-12 网表: KILL=GPIO15、INT=GPIO8, 都 >7 但 KILL=15 ≤21。
+             *   GPIO15 会被 rtc_gpio_isolate 切断上拉 ⇒ 必须留；GPIO8 是电源键, 同理。
+             *   ⚠ 少加任一脚可能让 KILL 断电失效或电源键读不到(尤其深睡唤醒途中)。
+             *   ⚠ 无 2954 的板型这两个值是 -1, KEEP_PIN 会跳过。 */
             KEEP_PIN(ltc2954_kill_pin());   KEEP_PIN(ltc2954_int_pin());
         }
         int niso = 0;

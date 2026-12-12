@@ -38,7 +38,10 @@ static const board_pins_t BP_XIAOZHI_SW = {
      *   /INT(U5.5)→GPIO8 输出(开漏, R16 4.7k 上拉, 空闲高/按下低)。
      *   ⛔ IO15 是 KILL(U5.8), 不是"锁存脚", 更不能当按键或 SD CMD。 */
     .btn_pwr = 8, .btn_right = 0, .btn_left = 4,
-    .pwr_kill = -1, .pwr_int = -1,
+    /* ★ 2026-12-12 按网表启用 LTC2954 真断电: KILL=U5.8→GPIO15(R8 100k 上拉),
+     *   /INT=U5.5→GPIO8(电源键, 由 input 层轮询)。
+     *   固件只把 KILL 当"关机时拉低"用, 平时保持开漏释放(外部上拉=高) ⇒ 绝不断电。 */
+    .pwr_kill = 15, .pwr_int = 8,
     .bat_adc_chan = 2,
     /* ★ 2026-12-12 网表: GPIO14 ← R6/R7 100k 分压(+5V→GND), 插 USB 读高。 */
     .chrg = 14, .chrg_active_high = true,
