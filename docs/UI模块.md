@@ -111,12 +111,6 @@ UI 开发必须遵守本文件。API 参数查《API完整参考手册》；硬�
 
 ## 10. UI 自检
 
-- 触屏无手柄时不出现默认反白；手柄模式光标正确。
-- 弹窗布局、分割线、触摸退级及余数带反馈正确。
-- 绘制、命中、滚动共用几何。
-- 滚动统一使用 `ui_scroll`，滚动期间禁止点选及重排。
-- 状态栏遵守三态机制，`render()` 内禁止逐帧下发。
-- Lua 弹窗使用系统接口；C 页面禁止在 `render()` 里自绘页面级浮层。
-- 触摸按下反馈使用 `input_touch_now()`。
+- 触摸按下反馈用 `input_touch_now()`；其余判据见 §1–§9，不在此重复。
 - **可执行检查**：`python3 tests/static/ui_contract_check.py`（已并入 `tests/run_all.sh` 静态段）——
   检查页面契约字段、纯弹窗页 poll 兜底与 exit_confirm、弹窗回调内裸 `os_pop()`、`render()` 内 IO/NVS/建任务、`render()` 内逐帧下发状态栏（U7）。
