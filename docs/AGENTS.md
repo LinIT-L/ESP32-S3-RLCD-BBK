@@ -55,6 +55,7 @@ LinTOS 2.0：ESP32-S3 + ST7305 400×300 单色屏掌机固件，一套跑四块�
 - 最小差异；改完 `git diff` 自检；不覆盖、不还原、不清理他人内容。
 - 禁用 `git reset/clean/stash/checkout --` 与批量格式化。
 - 不删桌面 `34129-[2020-12-03]QQTang.v5.2`（QQ堂唯一素材）。
+- **放桌面 / 发固件：一律给 16MB 整片镜像**（`dist/merged_16mb.bin`，桌面命名 `merged_16mb.bin` 或 `LinTOS-<版本>-16MB.bin`）。单分区 `LinTOS-<版本>-app.bin` 只在用户**明确说现场测试 / 现场部署 / 只升级系统**时才给。
 - 安全底线：烧录只写 factory + apps（不碰 nvs）；开串口必须 `dtr=True, rts=True`。
 
 ## 6 权限边界
