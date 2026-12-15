@@ -237,12 +237,9 @@ static void board_battery_init_calibration(void)
  * ★ 2026-12-13: 板型表 `.chrg_active_high` 决定极性 ——
  *   ① 小智开关版: +5V 经 R6/R7 100k 分压到 GPIO14, 高=插着 USB (只报"有 5V", 不报充电中)
  *   ②③④: 无检测脚 (.chrg=-1) ⇒ 恒 NONE
- * 判定(统一用"是否插电"plugged):
- *   没插线                       → NONE   (未充电)
- *   plugged + VBAT < 4150mV      → ACTIVE (充电中)
- *   plugged + VBAT ≥ 4150mV      → FULL   (已充满, 电压到顶; 本板 UI 仍按"插电"画闪电)
- * ⚠ 单线只报"插着 5V", 判不出是否真在充 ⇒ 这是单 IO 的信息上限。
- * 引脚来自板型表 `.chrg` (-1 = 本板没接), 按需懒初始化。 */
+ * 判定只用"是否插电"(plugged)：没插 → NONE；插着 → ACTIVE(闪电，电压到顶也照样闪电)。
+ * ⚠ 单线只报"插着 5V"，判不出是否真在充 —— 这是单 IO 的信息上限，不拿电压去猜。
+ * 引脚来自板型表 `.chrg` (-1 = 本板没接)，按需懒初始化。 */
 static int  s_chrg_pin = -2;        /* -2 = 还没解析过 */
 static bool s_chrg_active_high = false;  /* true=高有效(SWVI 数字信号/充电中=高) */
 
@@ -269,69 +266,17 @@ static void chrg_ensure(void) {
         };
         gpio_config(&io);
     }
-    ESP_LOGI(TAG, "充电检测: GPIO%d(%s) (插电=%s; 充满靠 VBAT≥%dmV 判)",
+    ESP_LOGI(TAG, "充电检测: GPIO%d(%s) (插电=%s; 只报插电, 不判充满)",
              s_chrg_pin, s_chrg_active_high ? "SWVI数字/高有效" : "CHRG开漏/低有效",
-             s_chrg_active_high ? "高" : "低", BAT_FULL_MV);
+             s_chrg_active_high ? "高" : "低");
 }
 
 int  board_battery_chrg_pin(void) { chrg_ensure(); return s_chrg_pin; }
 
-/* ★★★ 2026-12-02: 本板**没有 CHRG 引脚**时的充电判定 —— 用 VBAT 趋势 ★★★
- *   事实(网表/文档): 小智模组的 CHRG/DONE 在板上一律悬空, 新开关版也没有把它接到
- *   任何 GPIO ⇒ 硬件上没有"在充电"这个电平可读。
- *   但充电时 VBAT 是**单调上升**的, 未插电只会缓慢下降/负载压降 —— 这个趋势足够判。
- *
- *   判据(保守, 宁可不报也不误报):
- *     · 与 3 分钟前相比上升 ≥ 8mV 且 VBAT < 4170mV ⇒ 判"充电中";
- *     · 下降 ≥ 8mV, 或升到 ≥ 4180mV(充满), 或 3 分钟内没再上升(10 分钟后) ⇒ 结束。
- *   代价: 刚插上要 1~3 分钟才出闪电; 这是无检测脚时的信息上限。
- *   ⚠ 一旦把 CHRG 引到某个 GPIO, 只需在板型表填 .chrg + 极性, 本函数自动让位。 */
-static struct {
-    uint32_t t_ms;
-    int      mv;
-} s_tr[8];
-static int      s_tr_n = 0, s_tr_i = 0;
-static bool     s_tr_charging = false;
-static uint32_t s_tr_last_ms = 0;
-
-static bool chrg_trend_charging(void)
-{
-    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    if (s_tr_last_ms && (now - s_tr_last_ms) < 30000) return s_tr_charging;  /* 30s 采一次 */
-    s_tr_last_ms = now;
-
-    board_battery_status_t st;
-    if (board_battery_read_cached(&st) != ESP_OK) return s_tr_charging;
-    int mv = (int)st.voltage_mv;
-    s_tr[s_tr_i].t_ms = now;
-    s_tr[s_tr_i].mv   = mv;
-    s_tr_i = (s_tr_i + 1) % 8;
-    if (s_tr_n < 8) s_tr_n++;
-
-    /* 找 3 分钟前最近的一点 (窗口最长 8×30s=4min) */
-    int old_mv = mv; uint32_t old_t = now;
-    for (int k = 0; k < s_tr_n; k++) {
-        int idx = (s_tr_i - 1 - k + 16) % 8;
-        if ((now - s_tr[idx].t_ms) >= 180000) { old_mv = s_tr[idx].mv; old_t = s_tr[idx].t_ms; break; }
-        old_mv = s_tr[idx].mv; old_t = s_tr[idx].t_ms;
-    }
-    uint32_t dt = now - old_t;
-    if (dt < 120000) return s_tr_charging;      /* 样本还不够, 保持原判断 */
-    int d = mv - old_mv;
-    if (d >= 8 && mv < 4170) {
-        if (!s_tr_charging) ESP_LOGW(TAG, "电压趋势判充电: %d→%dmV(+%dmV/3min)", old_mv, mv, d);
-        s_tr_charging = true;
-    } else if (d <= -8 || mv >= 4180) {
-        if (s_tr_charging) ESP_LOGW(TAG, "电压趋势判充满/拔线: %d→%dmV", old_mv, mv);
-        s_tr_charging = false;
-    }
-    return s_tr_charging;
-}
-
 /* 归一化"是否插电": 低有效脚读低 / 高有效脚读高 = 插电;
- * 本板没有 CHRG 脚 ⇒ 退到电压趋势(见上)。 */
+ * 本板没有检测脚 ⇒ 恒"未插电"(不猜充电)。 */
 static bool chrg_plugged(void) {
-    if (s_chrg_pin < 0) return chrg_trend_charging();
+    if (s_chrg_pin < 0) return false;
     int lvl = gpio_get_level((gpio_num_t)s_chrg_pin);
     return s_chrg_active_high ? (lvl == 1) : (lvl == 0);
 }

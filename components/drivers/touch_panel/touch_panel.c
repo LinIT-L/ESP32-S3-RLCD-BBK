@@ -55,6 +55,10 @@ static int s_cal_n = 0;
 #define WD_MAX_RECOVER     6        /* 3 分钟内最多恢复次数 */
 #define WD_THROTTLE_MS     180000
 #define WD_RECOVER_WAIT    200      /* 等总线空闲最长 200ms */
+/* ★ 2026-12-15: 探测失败(s_chip=NONE)时的低频重试周期。
+ * 微雪触摸版 rst=-1/int=-1(官方 BSP NC), 深睡唤醒后触摸芯片可能卡在半睡态⇒裸探无 ACK;
+ * 原看门狗见 NONE 直接 continue ⇒ 永不自愈, 只能断电 POR。改为重建总线重探, 10s 一次。 */
+#define WD_PROBE_RETRY_TICKS 20     /* 20 × WD_CHECK_MS(500ms) = 10s */
 /* 看门狗任务栈 = **字节数**(IDF 的 StackType_t 是 uint8_t, 见 init 里的说明)。
  * 4096 = 4KB: 覆盖 恢复路径(rm/re-add I2C 设备 + 删/重建总线 + 重探测 + 日志) 的峰值。
  * 真机 vTaskList 高水位: 峰值约 1.6KB ⇒ 余 ~2.4KB。⛔ 别再往小改(1536 那次就是教训)。 */
@@ -70,6 +74,7 @@ static uint32_t          s_wd_recover_times[WD_MAX_RECOVER] = {0};
 static int               s_wd_recover_idx = 0;
 static bool              s_wd_window_full = false;   /* 恢复记录窗口是否已填满(空位拉低"最旧", 会误判超频) */
 static TaskHandle_t      s_wd_task = NULL;
+static uint32_t          s_wd_probe_tries = 0;       /* NONE 态重建总线重试计数 */
 
 static void touch_watchdog_task(void *arg);   /* 前向声明 (init 里启动) */
 static void touch_panel_soft_recover(void);   /* 前向声明 */
@@ -162,12 +167,15 @@ static void tp_dev_attach(uint8_t addr) {
     if (i2c_master_bus_add_device(s_bus, &dc, &s_dev) != ESP_OK) s_dev = NULL;
 }
 
+static void tp_i2c_bus_unstick(void);   /* 前向声明 (定义在本文件下方) */
+
 /* 重建总线 (探测失败几次后总线可能残留状态: SDA 被从机拉住时
  * i2c_master_probe 会把所有地址都误报 ACK ⇒ 误判成 GT911)。
  * hw_cfg 的探测每次都是全新总线, 所以它能命中; 这里补齐同样的干净起点。 */
-static void tp_bus_rebuild(void) {
+static void tp_bus_rebuild(bool unstick) {
     if (s_dev) { i2c_master_bus_rm_device(s_dev); s_dev = NULL; }
     tp_bus_drop();                       /* 注销 + 删除，代次由 bus_i2c 递增 */
+    if (unstick) tp_i2c_bus_unstick();   /* 无 RST 板: 先解总线再重建 */
     i2c_master_bus_config_t bc = {
         .i2c_port    = TP_I2C_PORT,
         .sda_io_num  = s_pins.sda,
@@ -184,6 +192,29 @@ static void tp_bus_rebuild(void) {
 static bool tp_i2c_probe(uint8_t addr) {
     if (!s_bus) return false;
     return i2c_master_probe(s_bus, addr, 50) == ESP_OK;
+}
+
+/* ★ 2026-12-15: 无 RST 脚板(微雪触摸版 rst=-1/int=-1)的总线解锁。
+ * 标准 I2C 从机解锁: SDA 被从机拉住时手动打 9 个 SCL 时钟逼它释放。
+ * ⚠ 必须在 tp_bus_drop() 之后调用 —— 总线上没有从机句柄时才能接管 GPIO。
+ * 纯软件手段, 不碰任何不存在的 RST/INT 脚。 */
+static void tp_i2c_bus_unstick(void) {
+    if (s_pins.sda < 0 || s_pins.scl < 0) return;
+    gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << s_pins.scl) | (1ULL << s_pins.sda),
+        .mode = GPIO_MODE_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cfg);
+    gpio_set_level((gpio_num_t)s_pins.sda, 1);
+    for (int i = 0; i < 9; i++) {
+        gpio_set_level((gpio_num_t)s_pins.scl, 0);
+        vTaskDelay(pdMS_TO_TICKS(1));
+        gpio_set_level((gpio_num_t)s_pins.scl, 1);
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
 }
 
 /* 8-bit 寄存器地址读 (CST816 / FT6236) */
@@ -319,23 +350,30 @@ tp_chip_t touch_panel_init(void) {
      *   ⇒ 顺序错了, 不是硬件问题。 */
     if (tp_probe_chip() == TP_CHIP_NONE) {
         ESP_LOGW(TAG, "触摸探测 ①裸探 无应答");
-        /* ② 只拉 RST 脉冲 (不碰 INT), 再等芯片真正启动 */
-        gpio_set_direction(s_pins.rst, GPIO_MODE_OUTPUT);
-        gpio_set_level(s_pins.rst, 0);
-        vTaskDelay(pdMS_TO_TICKS(12));
-        gpio_set_level(s_pins.rst, 1);
+        /* ② 只拉 RST 脉冲 (不碰 INT), 再等芯片真正启动。
+         * ★ 微雪触摸版 rst=-1: gpio_set_direction(-1) 是无效操作, 跳过;
+         *   改由 tp_bus_rebuild(stuck=true) 的 9×SCL 解锁替代。 */
+        if (s_pins.rst >= 0) {
+            gpio_set_direction(s_pins.rst, GPIO_MODE_OUTPUT);
+            gpio_set_level(s_pins.rst, 0);
+            vTaskDelay(pdMS_TO_TICKS(12));
+            gpio_set_level(s_pins.rst, 1);
+        }
         vTaskDelay(pdMS_TO_TICKS(150));
         /* ★ 关键: 重建总线。上面几次探测失败会让总线残留状态, 不重建的话
          *   下一轮 4 个地址会**全部误报 ACK**(SDA 被拉住时 i2c_master_probe 的假阳性),
          *   于是被误判成 GT911、读出乱码 PID —— 实测踩过。 */
-        tp_bus_rebuild();
+        tp_bus_rebuild(s_pins.rst < 0);  /* 无 RST 脚: 加 9×SCL 总线解锁 */
         if (tp_probe_chip() == TP_CHIP_NONE) {
             ESP_LOGW(TAG, "触摸探测 ②RST脉冲 无应答 (sda=%d scl=%d rst=%d)",
                      s_pins.sda, s_pins.scl, s_pins.rst);
-            gt911_reset();                       /* 只为 GT911 选地址, 最后才试 */
-            gpio_set_level(s_pins.rst, 1);
+            /* ③ 只对有 INT/RST 脚的 GT911 有意义; 微雪 rst=int=-1 跳过(否则操作 GPIO-1) */
+            if (s_pins.rst >= 0 && s_pins.intr >= 0) {
+                gt911_reset();                   /* 只为 GT911 选地址, 最后才试 */
+                gpio_set_level(s_pins.rst, 1);
+            }
             vTaskDelay(pdMS_TO_TICKS(80));
-            tp_bus_rebuild();
+            tp_bus_rebuild(s_pins.rst < 0);
             if (tp_probe_chip() == TP_CHIP_NONE)
                 ESP_LOGW(TAG, "触摸探测 ③GT911复位时序 仍无应答 ⇒ 芯片未接/供电/排线");
         }
@@ -483,7 +521,7 @@ static void touch_panel_soft_recover(void) {
     ESP_LOGD(TAG, "看门狗: 触摸异常, 软复位芯片 (RST 脉冲)");
     if (s_chip == TP_CHIP_GT911) {
         gt911_reset();
-    } else if (s_chip != TP_CHIP_NONE) {
+    } else if (s_chip != TP_CHIP_NONE && s_pins.rst >= 0) {
         gpio_set_direction(s_pins.rst, GPIO_MODE_OUTPUT);
         gpio_set_level(s_pins.rst, 0);
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -503,32 +541,22 @@ void touch_panel_recover(void) {
     if (!wd_wait_idle()) return;
     ESP_LOGD(TAG, "执行完整恢复 (RST 脉冲 + 重装 I2C + 重探测)");
     /* 1. 复位芯片 */
-    if (s_chip == TP_CHIP_GT911) {
+    if (s_chip == TP_CHIP_GT911 && s_pins.rst >= 0 && s_pins.intr >= 0) {
         gt911_reset();
-    } else {
+    } else if (s_pins.rst >= 0) {
         gpio_set_direction(s_pins.rst, GPIO_MODE_OUTPUT);
         gpio_set_level(s_pins.rst, 0);
         vTaskDelay(pdMS_TO_TICKS(5));
         gpio_set_level(s_pins.rst, 1);
         vTaskDelay(pdMS_TO_TICKS(60));
     }
-    /* 2. 重建 I2C 总线 (新驱动; SDA 被从机拉低卡死时, 重建可清掉总线状态) */
-    if (s_dev) { i2c_master_bus_rm_device(s_dev); s_dev = NULL; }
-    tp_bus_drop();
-    i2c_master_bus_config_t bc = {
-        .i2c_port    = TP_I2C_PORT,
-        .sda_io_num  = s_pins.sda,
-        .scl_io_num  = s_pins.scl,
-        .clk_source  = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    if (i2c_new_master_bus(&bc, &s_bus) != ESP_OK) {
+    /* 2. 重建 I2C 总线 (新驱动; SDA 被从机拉低卡死时, 重建可清掉总线状态)。
+     *    无 RST 脚的板先打 9×SCL 解锁, 否则芯片卡在半睡态时重探仍无 ACK。 */
+    tp_bus_rebuild(s_pins.rst < 0);   /* 无 RST 脚: 内置 9×SCL 解锁 */
+    if (!s_bus) {
         ESP_LOGD(TAG, "恢复: 重建 I2C 总线失败");
-        s_bus = NULL;
         return;
     }
-    tp_bus_register();
     /* 3. 重新探测 */
     tp_probe_chip();
     if (s_chip == TP_CHIP_NONE) {
@@ -543,11 +571,26 @@ void touch_panel_recover(void) {
 static void touch_watchdog_task(void *arg) {
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(WD_CHECK_MS));
-        if (s_recovering || s_chip == TP_CHIP_NONE) {
+        if (s_recovering) continue;
+        /* ★ 2026-12-15: 探测失败(s_chip=NONE)不再永远躺平 —— 原来这里直接
+         *   continue, 深睡唤醒后触摸芯片卡在半睡态时固件永远不自救, 只能断电 POR。
+         *   改为低频(10s)重建总线+重探; 节流沿用 wd_recover_throttle(3min/6次)。
+         *   ⚠ 无触摸板(sda/scl 未设)不重试, 避免对空板反复操作。 */
+        if (s_chip == TP_CHIP_NONE) {
+            if (s_pins.sda >= 0 && s_pins.scl >= 0 &&
+                ++s_wd_probe_tries >= WD_PROBE_RETRY_TICKS) {
+                s_wd_probe_tries = 0;
+                if (wd_recover_throttle()) {
+                    s_recovering = true;
+                    touch_panel_recover();   /* 含总线解锁+重建+重探 */
+                    s_recovering = false;
+                }
+            }
             s_wd_win_reads = s_wd_win_fails = 0;
             s_wd_stuck_ms = 0;
             continue;
         }
+        s_wd_probe_tries = 0;   /* 探测正常, 清零重试计数 */
         uint32_t fails = s_wd_win_fails, reads = s_wd_win_reads;
         uint32_t stuck = s_wd_stuck_ms;   /* 不清零: 由读取路径累计/复位 */
         s_wd_win_reads = s_wd_win_fails = 0;
