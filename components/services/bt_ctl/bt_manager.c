@@ -56,6 +56,22 @@ const char *bt_manager_phys_name(phys_t p)
         snprintf(buf, sizeof(buf), "按键%d", p - P_BTN_1 + 1);
         return buf;
     }
+    /* ★ 2026-12-15: 键盘段 —— 可读名字 (字母/数字/常见键/其它用键码) */
+    if (p >= P_KBD_BASE && p < PHYS_MAX) {
+        static char kbuf[16];
+        uint32_t u = (uint32_t)(p - P_KBD_BASE);
+        if (u >= 0x04 && u <= 0x1D)      snprintf(kbuf, sizeof(kbuf), "键%c", 'a' + (int)(u - 0x04));
+        else if (u >= 0x1E && u <= 0x27) snprintf(kbuf, sizeof(kbuf), "键%c", u == 0x1E ? '1' : (u == 0x27 ? '0' : (char)('1' + (int)(u - 0x1E))));
+        else if (u == 0x28) snprintf(kbuf, sizeof(kbuf), "键Enter");
+        else if (u == 0x29) snprintf(kbuf, sizeof(kbuf), "键Esc");
+        else if (u == 0x2C) snprintf(kbuf, sizeof(kbuf), "键空格");
+        else if (u == 0x52) snprintf(kbuf, sizeof(kbuf), "键↑");
+        else if (u == 0x51) snprintf(kbuf, sizeof(kbuf), "键↓");
+        else if (u == 0x50) snprintf(kbuf, sizeof(kbuf), "键←");
+        else if (u == 0x4F) snprintf(kbuf, sizeof(kbuf), "键→");
+        else                snprintf(kbuf, sizeof(kbuf), "键0x%02X", (unsigned)u);
+        return kbuf;
+    }
     return "?";
 }
 
@@ -288,6 +304,20 @@ static void bt_conn_failed(uint32_t gen, const char *why, bool open_done)
     s_conn_user_init = false;   /* ★ 2026-11-24: 事务已收敛(失败) ⇒ 不再算"用户主动连接成功" */
     s_connecting = false;
     bt_conn_end();
+
+    /* ★ 2026-12-15 linit「不要主动去断掉, 能连接上就让它连接上」:
+     * open 报 "Already Connected" 常意味着**底层其实已经连着目标**(半开/已建链),
+     * 此时 cancel/disconnect 反而把好连接断了 ⇒ 用户看到"连上又断"。
+     * 若已连地址就是本次目标地址, 视为**成功收敛**: 不清理、不记连败、不触发栈复位。 */
+    if (s_conn_addr_valid && s_conn_try_valid &&
+        memcmp(s_conn_addr, s_conn_try_bda, 6) == 0) {
+        ESP_LOGI(TAG, "连接 open 报失败但目标已连着 ⇒ 保持连接, 不主动断开");
+        s_conn_try_valid = false;
+        s_conn_fail_streak = 0;
+        if (s_reconnect_task) xTaskNotifyGive(s_reconnect_task);
+        return;
+    }
+
     bool can_cleanup = open_done && s_conn_task_alive <= 0;
     if (can_cleanup) {
         if (s_conn_try_valid) {
@@ -423,11 +453,70 @@ static bool btm_same_name(const char *a, const char *b)
 /* ========================================================================
  *  phys 查询 → tmap 解码层
  * ======================================================================== */
+/* ★★★ 2026-12-15 统一键盘物理模型 (单一数据源) ★★★
+ *  背景: 上一版把键盘拆成"input 层 nav 位图 + bt_manager 虚拟 phys 位"两路各写一份,
+ *    ① input 层只认 6 个动作键(字母/数字被 kbd_act_to_func 返回 -1 直接丢) ⇒ 按字母映射不到;
+ *    ② fresh 位 `|=` 累积 + 两路各自维护同一事实 ⇒ 按一次录两次、后面触发两次。
+ *  现在: 键盘所有 HID usage 0..255 都在这一张位图里 —— 记录/查询/映射捕获全部只读它:
+ *    · held[32]  当前按住的 usage
+ *    · fresh[32] 上升沿(仅"未按住→按下"那一下置位, poll_new_press 取走即清)
+ *    · text_mode 有文本焦点(打字页)时不注入手柄, 保持键盘原始输入。 */
+static uint8_t s_kbd_held[32];
+static uint8_t s_kbd_fresh[32];
+static bool    s_kbd_text_mode = false;
+static uint8_t s_kbd_mod_prev  = 0;
+
+static void kbd_usage_edge(uint8_t u, bool pressed)
+{
+    if (s_kbd_text_mode) return;
+    uint8_t m = (uint8_t)(1u << (u & 7));
+    uint8_t *h = &s_kbd_held[u >> 3];
+    if (pressed) {
+        if (!(*h & m)) s_kbd_fresh[u >> 3] |= m;   /* 只在真实上升沿记一次 */
+        *h |= m;
+    } else {
+        *h &= (uint8_t)~m;
+    }
+}
+
+void bt_manager_kbd_clear_state(void)
+{
+    memset(s_kbd_held, 0, sizeof(s_kbd_held));
+    memset(s_kbd_fresh, 0, sizeof(s_kbd_fresh));
+    s_kbd_mod_prev = 0;
+}
+
+void bt_manager_set_kbd_text_mode(bool on)
+{
+    s_kbd_text_mode = on;
+    if (on) bt_manager_kbd_clear_state();   /* 进入打字页: 清键盘手柄态, 防残留 */
+}
+
 /* bt_map 中按钮码 = 按钮索引 (0..31). bt_map_btn_pressed(i) 查询第 i+1 个按钮.
  * ★ 2026-11-30: 新增两个扳机"物理键" —— 模拟扳机按阈值折算成数字量后,
  *   与普通按钮一样能被映射捕获/查询 (旧版扳机在映射层没有表示)。 */
 static bool phys_pressed(phys_t p)
 {
+    if (p < 0 || p >= PHYS_MAX) return false;
+    /* 键盘 usage 段: 任何按键都能查询 */
+    if (p >= P_KBD_BASE) {
+        uint32_t u = (uint32_t)(p - P_KBD_BASE);
+        return (s_kbd_held[u >> 3] >> (u & 7)) & 1;
+    }
+    /* 键盘默认动作映射: 方向/Enter/Esc 也驱动默认手柄映射(未自定义时的开箱行为) */
+    {
+        int ku = -1;
+        switch (p) {
+        case P_HAT_UP:    ku = 0x52; break;   /* ↑ */
+        case P_HAT_DOWN:  ku = 0x51; break;   /* ↓ */
+        case P_HAT_LEFT:  ku = 0x50; break;   /* ← */
+        case P_HAT_RIGHT: ku = 0x4F; break;   /* → */
+        case P_BTN_1:     ku = 0x28; break;   /* Enter */
+        case P_BTN_2:     ku = 0x29; break;   /* Esc */
+        default: break;
+        }
+        if (ku >= 0 && ((s_kbd_held[ku >> 3] >> (ku & 7)) & 1)) return true;
+    }
     if (p >= P_HAT_UP && p <= P_HAT_RIGHT) {
         return bt_map_hat_dir(p); /* 0上 1下 2左 3右 */
     }
@@ -468,7 +557,7 @@ static phys_t raw_to_phys(int raw)
 bool bt_manager_is_key_pressed(func_t f)
 {
     if (f < 0 || f >= FUNC_MAX) return false;
-    return phys_pressed(s_map[f]);
+    return phys_pressed(s_map[f]);      /* phys_pressed 内部已 OR 键盘虚拟键 */
 }
 
 bool bt_manager_is_phys_pressed(phys_t p)
@@ -635,6 +724,7 @@ void bt_manager_get_pad_state(bt_pad_state_t *out)
 void bt_manager_poll_new_press_reset(void)
 {
     bt_map_poll_reset();
+    memset(s_kbd_fresh, 0, sizeof(s_kbd_fresh));   /* 清键盘边沿, 防进入向导时残留被误捕获 */
 }
 
 void bt_manager_poll_auto_reconnect(void)
@@ -708,6 +798,21 @@ void bt_manager_poll_auto_reconnect(void)
 int bt_manager_poll_new_press(func_t f)
 {
     if (f < 0 || f >= FUNC_MAX) return 0;
+    /* ★ 2026-12-15: 键盘边沿 —— 任意 usage (0..255) 都能被映射向导捕获 */
+    for (int i = 0; i < 32; i++) {
+        uint8_t v = __atomic_load_n(&s_kbd_fresh[i], __ATOMIC_SEQ_CST);
+        if (!v) continue;
+        for (int b = 0; b < 8; b++) {
+            uint8_t m = (uint8_t)(1u << b);
+            if (!(v & m)) continue;
+            /* 原子取走这一个位; 若并发又置了别的位不会丢 */
+            uint8_t old = __atomic_fetch_and(&s_kbd_fresh[i], (uint8_t)~m, __ATOMIC_SEQ_CST);
+            if (!(old & m)) continue;
+            uint32_t u = (uint32_t)(i * 8 + b);
+            s_map[f] = (phys_t)(P_KBD_BASE + u);
+            return 1;
+        }
+    }
     int raw = bt_map_poll_press();
     if (raw < 0) return 0;
     phys_t p = raw_to_phys(raw);
@@ -1082,6 +1187,17 @@ static void on_input_cb(esp_hidh_dev_t *dev, uint8_t report_id,
 static void on_bt_kbd_event(const bt_kbd_state_t *st)
 {
     if (!st) return;
+    /* ★ 修饰键也进统一物理位图 (usage 0xE0..0xE7 ↔ modifiers bit0..7),
+     *   这样 Shift/Ctrl/Alt 也能被映射捕获; 只在 bit 翻转时记边沿。 */
+    {
+        uint8_t cur = st->modifiers;
+        uint8_t diff = (uint8_t)(cur ^ s_kbd_mod_prev);
+        for (int i = 0; i < 8; i++) {
+            if (diff & (1u << i))
+                kbd_usage_edge((uint8_t)(0xE0 + i), (cur & (1u << i)) != 0);
+        }
+        s_kbd_mod_prev = cur;
+    }
     /* V1.2 性能: 原为 ESP_LOGI —— 按住某键时 HID 报告持续到来(≈100Hz),
      * 本循环会对"每个仍按住的键"重复打日志 → 高频刷屏并拖慢按键处理.
      * 降为 DEBUG (默认级别静默; 排查时 esp_log_level_set("BT", ESP_LOG_DEBUG)). */
@@ -1098,6 +1214,9 @@ static void on_bt_kbd_event(const bt_kbd_state_t *st)
  *   这里**不参与** bt_map 的手柄映射表 —— 两条路径彻底分离。 */
 static void on_bt_kbd_key_event(uint8_t usage, uint8_t mods, bool pressed)
 {
+    /* ★ 统一记录: 所有 usage 都进键盘物理位图 (不按动作键/字符键过滤) */
+    (void)mods;
+    kbd_usage_edge(usage, pressed);
     if (!s_kbd_sink) return;
     int act = bt_kbd_hid_to_action(usage);
     if (act == BTK_ACT_IGNORE) return;
@@ -1311,6 +1430,7 @@ static void on_disconnected_cb(bool connected, esp_hidh_dev_t *dev)
     /* ★ 2026-11-24: 断连清上升沿锁存 —— 否则重新连上后第一帧会补投一个"旧按键",
      *   表现为"刚连上就自己动了一下"。 */
     bt_manager_clear_key_edges();
+    bt_manager_kbd_clear_state();   /* 键盘 held/fresh 同样清, 防跨设备残留 */
     bt_conn_end();            /* ★ 断连不是"失败", 只清截止时间, 不清连败计数 */
     /* 断连即快速重连: 复位退避到基础间隔 + 唤醒重连任务立即尝试, 不必等退避睡满.
      * 否则断开前若曾重连失败退避到 300s(5分钟), 断开后要干等 5 分钟才重试 →
@@ -1848,6 +1968,7 @@ const char *bt_manager_get_device_name(const bt_device_t *dev)
 void bt_manager_reset_input_state(void)
 {
     bt_map_calibrate_start();
+    bt_manager_kbd_clear_state();   /* ★ 键盘 held/fresh 一并清, 防进映射向导被旧键干扰 */
 }
 
 void bt_manager_reset_pad_clean(const bt_device_t *dev)

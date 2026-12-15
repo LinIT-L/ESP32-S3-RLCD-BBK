@@ -46,6 +46,7 @@
 
 /* page_settings.c 提供: 开机应用暗黑模式(面板反色) */
 void settings_apply_dark(st7305_handle_t *lcd);
+void settings_apply_screen_invert(st7305_handle_t *lcd);   /* ★ 2026-12-15: 屏幕倒置(180°)开机恢复 */
 void settings_font_apply(void);   /* 字体族(宋/黑)开机恢复, 见 page_settings.c */
 
 #include "app_board.h"
@@ -141,6 +142,10 @@ static bool os_plat_muted(void)       { return audio_player_is_muted(); }
  *   设置页用的是 is_ready() || is_enabled(), 这里取同一语义。 */
 static bool os_plat_bt_enabled(void)  { return bt_manager_is_enabled() || bt_manager_is_connected(); }
 static bool os_plat_bt_connected(void){ return bt_manager_is_connected(); }
+/* 纯蓝牙键盘连着(连着设备但不是手柄) ⇒ 状态栏画小键盘图标 */
+static bool os_plat_bt_kbd(void) {
+    return bt_manager_any_connected() && !bt_manager_is_connected();
+}
 static bool os_plat_wifi_enabled(void){ return wifi_manager_is_enabled(); }
 static bool os_plat_wifi_connected(void){ return wifi_manager_is_connected(); }
 static bool os_plat_usb_data(void) {
@@ -184,6 +189,7 @@ static const os_platform_ops_t s_os_platform = {
     .is_muted         = os_plat_muted,
     .bt_enabled       = os_plat_bt_enabled,
     .bt_connected     = os_plat_bt_connected,
+    .bt_keyboard_connected = os_plat_bt_kbd,
     .wifi_enabled     = os_plat_wifi_enabled,
     .wifi_connected   = os_plat_wifi_connected,
     .usb_data_active  = os_plat_usb_data,
@@ -1266,6 +1272,7 @@ void app_main(void)
      *   现在: LCD 一就绪就地画 Logo, 触摸/NVS/事件循环挪到 Logo **之后**跑。
      *   ⚠ 暗黑模式必须先于 Logo(面板反色), 字体族也必须在任何绘制之前 ⇒ 这三步一起前移。 */
     settings_apply_dark(&g_lcd);
+    settings_apply_screen_invert(&g_lcd);   /* ★ 屏幕倒置也必须先于 Logo 绘制 */
     settings_font_apply();
     if (!s_soft_boot) {
         st7305_clear(&g_lcd, ST7305_COLOR_WHITE);

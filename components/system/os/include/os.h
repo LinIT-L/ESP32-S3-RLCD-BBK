@@ -472,6 +472,14 @@ struct os_dlg_stack {
 void os_dialog_push(ui_ctx_t *ctx, const os_dlg_stack_t *dlg);  /* 压入弹窗栈 (栈空自动开弹窗页); cb 内调用=下一步同窗替换 */
 void os_dialog_pop(ui_ctx_t *ctx);                              /* 弹栈 (回上一层); 栈空则关闭弹窗页 */
 void os_dialog_clear_all(ui_ctx_t *ctx);                        /* 关闭全部弹窗 (清空栈+关弹窗页) */
+
+/* ★ 统一列表导航 API —— 自定义 on_key 若只需"上下移选中", 一律调它, 不要再手写 sel 循环.
+ *   dir: -1=上(UP/LEFT) +1=下(DOWN/RIGHT); 首尾循环且范围含底部退出/返回行.
+ *   规则(全弹窗唯一权威): max_sel = no_footer ? count-1 : content_count(退出行 sel);
+ *   到顶再上 → max_sel, 到底再下 → 0; scroll_px 归零 + needs_redraw。
+ *   只改 sel/滚动状态, 不消费 CONFIRM/BACK —— 业务确认仍由调用方 on_key 自己处理。
+ *   典型用法: on_key 里 UP/DOWN/LEFT/RIGHT 分支调它后 return true。 */
+bool os_dialog_move_sel(ui_ctx_t *ctx, os_dlg_stack_t *d, int dir);
 int  os_dialog_depth(void);
 /* 最后一次弹窗**真正关掉**的时刻 (us, esp_timer 时间基); 0 = 从未关过。
  * 给"弹窗关掉那一帧手指可能还按在屏上"的场景做触摸屏蔽窗口 —— 关窗即置位,
@@ -594,7 +602,10 @@ typedef struct os_platform_ops {
     int     (*get_volume)(void);    /* 0..100 */
     bool    (*is_muted)(void);
     bool    (*bt_enabled)(void);
-    bool    (*bt_connected)(void);
+    bool    (*bt_connected)(void);   /* 连着"手柄"(纯键盘不算, 见下) */
+    /* ★ 2026-12-15: 纯蓝牙键盘已连接(连着设备但不是手柄). 状态栏据此画小键盘图标,
+     * 让"键盘连上了却显示未连接"不再误导。NULL=不可用, 返回 false。 */
+    bool    (*bt_keyboard_connected)(void);
     bool    (*wifi_enabled)(void);
     bool    (*wifi_connected)(void);
     bool    (*usb_data_active)(void);

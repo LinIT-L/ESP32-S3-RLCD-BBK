@@ -66,7 +66,11 @@ typedef enum {
     P_BTN_27, P_BTN_28, P_BTN_29, P_BTN_30, P_BTN_31, P_BTN_32,   /* 30..35 */
     P_TRIG_L = 36,      /* 左扳机 (模拟轴按阈值折算) */
     P_TRIG_R,           /* 右扳机 */
-    PHYS_MAX = 38
+    /* ★ 2026-12-15: 蓝牙键盘统一物理键段 —— HID usage 0..255 全部可映射/可查询.
+     * 键盘任何按键(字母/数字/方向/功能/媒体) = P_KBD_BASE + usage,
+     * 不再只支持 6 个动作键, 也不再经过 input 层过滤. */
+    P_KBD_BASE = 38,
+    PHYS_MAX = P_KBD_BASE + 256
 } phys_t;
 #endif
 
@@ -280,6 +284,14 @@ void bt_manager_start_scan_continuous(bt_device_found_cb_t callback);
 bool bt_manager_is_scanning(void);
 void bt_manager_stop_scan(void);
 bool bt_manager_is_connected(void);
+/* ★ 2026-12-15: 蓝牙键盘统一物理模型 API.
+ *   键盘所有 HID usage (0..255) 都记进 bt_manager 的单一 keyboard-held/fresh 位图:
+ *     · 映射向导 bt_manager_poll_new_press 捕获任意键 (physics = P_KBD_BASE + usage);
+ *     · phys_pressed(P_KBD_BASE + usage) 查询该键是否按住;
+ *     · 默认映射 (F_UP→P_HAT_UP 等) 的 P_HAT/P_BTN 也接键盘方向/Enter/Esc (开箱可用).
+ *   text_mode=true (有文本焦点/打字页): 停止注入手柄, 键盘保持原始字符输入. */
+void bt_manager_set_kbd_text_mode(bool on);
+void bt_manager_kbd_clear_state(void);   /* 清键盘 held/fresh (断开/重连/进映射前) */
 const char *bt_manager_get_device_name(const bt_device_t *dev);
 bool bt_manager_connect_device(const bt_device_t *dev);
 void bt_manager_disconnect(void);

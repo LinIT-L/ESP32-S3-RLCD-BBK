@@ -209,6 +209,7 @@ static int      s_last_minute = -1;
  *   图标要等下一次分钟跳变才出现 (最坏晚 60 秒) —— 这就是"网络图标出现得慢"的真因。 */
 static uint8_t  s_wifi_state  = 0xFF;   /* bit0=已开 bit1=已连; 0xFF=尚未采样 */
 static uint8_t  s_bt_state    = 0xFF;   /* bit0=已开 bit1=已连 */
+static bool     s_bt_kbd      = false;  /* ★ 2026-12-15: 纯蓝牙键盘已连(画小键盘图标) */
 
 /* ★ 2026-11-23 linit 状态栏统一整改: 删掉"内容签名不重画"的缓存。
  *   为什么必须删: st7305 是**整帧**送屏(窗口 0..399 × 0..299)，页面任何一处变化都会
@@ -283,6 +284,9 @@ static void svc_tick(ui_ctx_t *ctx)
         if (s_ops->bt_connected   && s_ops->bt_connected())   bs |= 2;
         if (ws != s_wifi_state) { s_wifi_state = ws; ctx->needs_redraw = true; }
         if (bs != s_bt_state)   { s_bt_state   = bs; ctx->needs_redraw = true; }
+        /* 纯键盘连接状态变化也立刻重绘(键盘连上/断掉即时出/消图标) */
+        bool bk = s_ops->bt_keyboard_connected && s_ops->bt_keyboard_connected();
+        if (bk != s_bt_kbd) { s_bt_kbd = bk; ctx->needs_redraw = true; }
     }
 }
 
@@ -331,6 +335,13 @@ static void svc_draw_common_right(st7305_handle_t *lcd, int text_y, int SCREEN_W
                              PAD_ICON_W, PAD_ICON_H, (PAD_ICON_W + 7) / 8,
                              PAD_ICON_W, PAD_ICON_H, status_icon_pad_24x12);
         right_x -= PAD_ICON_W + GAP;
+    } else if (s_bt_kbd) {
+        /* ★ 2026-12-15: 纯蓝牙键盘连着(不是手柄) ⇒ 画 24×12 小键盘图标。
+         *   两者互斥: 手柄优先, 键盘只在没有手柄时显示, 不挤占两个槽位。 */
+        svc_draw_status_icon(lcd, right_x - KBD_ICON_W, text_y + 2,
+                             KBD_ICON_W, KBD_ICON_H, (KBD_ICON_W + 7) / 8,
+                             KBD_ICON_W, KBD_ICON_H, status_icon_kbd_24x12);
+        right_x -= KBD_ICON_W + GAP;
     }
     if (out_right_x) *out_right_x = right_x;
 }

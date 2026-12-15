@@ -52,72 +52,52 @@ void input_set_engine_sound(bool on) { s_eng_sound = on; }
 void input_set_engine_vib(bool on)   { s_eng_vib   = on; }
 
 /* ============ 蓝牙键盘 1:1 输入 ============
- * 不新建状态机: 键盘与手柄的导航语义一致(方向/确定/返回), 差别只在键盘还有字符。
- * 键盘导航键合到一个位图, 由 menu_action 的现有轮询一起消费(见 input_poll_nav 里
- * `|| kbd_nav_raw(...)`) —— 防抖/重复/长按全部复用同一套, 手柄与键盘手感一致。
- * 字符键则直投文本焦点(sink), 与导航互不干扰。 */
+ * ★ 2026-12-15 统一模型: 键盘按键状态全部在 bt_manager 单一数据源
+ *   (usage 位图 + 边沿 + s_map 映射); input 层只做文本焦点分流与任意键时刻记录。
+ *   手柄与键盘共用同一套 bt_manager_is_key_pressed / 导航消费, 不再有第二套键盘位图。 */
 static input_text_sink_t s_text_sink = NULL;
 static uint32_t now_ms(void);   /* 定义在下方; 键盘事件先用到 */
-static volatile uint32_t s_kbd_nav_bits = 0;   /* bit n = func_t n 当前被键盘按住 */
 /* 蓝牙键盘最近一次"任意键按下"的时刻 (含被下面丢弃的字符键).
  * 屏保"按任意硬件键退出"要认字母键 —— 字母键在无文本焦点时不产生动作, 只记时刻
  * 就够 (用电平/计数会因释放事件丢失而卡在"一直按着")。 */
 static volatile uint32_t s_kbd_last_press_ms = 0;
 
-static int kbd_act_to_func(int act)
-{
-    switch (act) {
-    case BTK_ACT_UP:    return F_UP;
-    case BTK_ACT_DOWN:  return F_DOWN;
-    case BTK_ACT_LEFT:  return F_LEFT;
-    case BTK_ACT_RIGHT: return F_RIGHT;
-    case BTK_ACT_ENTER: return F_CONFIRM;
-    case BTK_ACT_ESC:   return F_BACK;
-    default:            return -1;
-    }
-}
-
-/* 键盘按住态查询 (供 input_poll_nav 与手柄状态 OR 起来) */
-static bool kbd_nav_raw(func_t f)
-{
-    if (f < 0 || f >= FUNC_MAX) return false;
-    return (s_kbd_nav_bits & (1u << (int)f)) != 0;
-}
-
+/* ★ 2026-12-15 统一模型: 键盘的按键状态(held/边沿/映射捕获) 全部在 bt_manager 单一数据源.
+ *   input 层不再维护第二套键盘位图 —— 只做文本焦点分流 + 记录"任意键按下"时刻。 */
 void input_text_sink_set(input_text_sink_t cb)
 {
     s_text_sink = cb;
+    /* 进入打字页: 通知 bt_manager 停止键盘→手柄注入(保持原始字符输入), 清残留 */
+    bt_manager_set_kbd_text_mode(cb != NULL);
     ESP_LOGI(TAG, "文本输入焦点: %s", cb ? "已注册" : "空");
 }
 
 void input_text_sink_clear(input_text_sink_t cb)
 {
     /* 只清自己: 防止 A 页面退出时把 B 页面刚注册的焦点清掉 (覆盖页/快速切页) */
-    if (s_text_sink == cb) s_text_sink = NULL;
+    if (s_text_sink == cb) {
+        s_text_sink = NULL;
+        bt_manager_set_kbd_text_mode(false);
+    }
 }
 
 void input_kbd_event(int act, char ch, bool pressed)
 {
     if (act == BTK_ACT_IGNORE) return;
 
-    /* 先记"键盘上有键按下" —— 必须放在下面所有分流之前, 否则字符键在无文本焦点时
-     * 被丢掉, 屏保态按字母键完全没有痕迹(用户看到的"键盘按了没反应")。 */
+    /* 记"键盘上有键按下" —— 屏保"任意键唤醒"用, 不受下面分流影响 */
     if (pressed) {
         uint32_t t = now_ms();
         s_kbd_last_press_ms = t ? t : 1u;   /* 0 保留给"从未按过" */
     }
 
-    /* ① 有文本焦点 → 全交给它 (方向键用于光标移动, 不能同时触发系统导航) */
+    /* 有文本焦点 → 全交给它 (方向键用于光标移动, 不触发系统导航) */
     if (s_text_sink) {
         if (pressed) s_text_sink(act, ch);   /* 松开不投递: 文本层只关心"打进来了什么" */
         return;
     }
-
-    /* ② 无文本焦点 → 只让导航键生效; 字符键丢弃 (没有输入目标) */
-    int f = kbd_act_to_func(act);
-    if (f < 0) return;
-    if (pressed) s_kbd_nav_bits |=  (1u << f);
-    else         s_kbd_nav_bits &= ~(1u << f);
+    /* 无文本焦点: 键盘按键已由 bt_manager 统一注入物理位图 (s_map 映射/导航/游戏共用),
+     * 这里不再重复维护任何状态。 */
 }
 
 /* ==== 触摸手势识别参数 ====
@@ -599,8 +579,11 @@ bool input_touch_blocked(void) { return s_touch_blocked; }
 bool input_scheme_touch(void)
 {
     /* 问的是"**触摸此刻能不能用**"(决定 UI 要不要画默认高亮项), 不是"设计上有没有触摸"。
-     * 触摸真坏了还按触摸方案渲染, 页面就没有高亮项、只能靠键摸黑操作 ⇒ 用实探结果。 */
-    if (touch_panel_is_present() && !bt_manager_is_connected()) return true;
+     * 触摸真坏了还按触摸方案渲染, 页面就没有高亮项、只能靠键摸黑操作 ⇒ 用实探结果。
+     * ★ 2026-12-15: 判据用 any_connected —— 纯蓝牙键盘连着也算"有键控设备",
+     *   否则被当成触摸方案, 应用中心/收藏/存储/诊断等页面全部不画选中高亮
+     *   (方向键能移动焦点但看不到选了谁)。 */
+    if (touch_panel_is_present() && !bt_manager_any_connected()) return true;
     return false;
 }
 
@@ -1611,7 +1594,7 @@ menu_action_t input_get_action(void) {
      * ⇒ nav 重新打开后, 列表页第一帧就把积压的"确认"当成新按键(又打开同一个游戏)。
      * 所以: 只要这一段**没人**会消费边沿, 就在这里丢弃, 绝不让它跨场景存活。
      * (drop 保留"已按下"记录, 按住不放的键不会因此再冒一个边沿) */
-    if (!(s_gamepad_nav_enabled && bt_manager_is_connected())) bt_manager_drop_key_edges();
+    if (!(s_gamepad_nav_enabled && bt_manager_any_connected())) bt_manager_drop_key_edges();
     /* 三键状态机在 input_key_task(5ms 周期), 这里只消费它排好的动作 —— 若每帧跑一遍
      * tick(), 采样周期就等于 UI 帧周期(空闲 60ms), 松手后锁屏会慢。 */
     const char *kname = "-";
@@ -1637,7 +1620,7 @@ menu_action_t input_get_action(void) {
      *   · 投 KEY_FAV 而不是 LONG_PRESS: 后者是全系统"长按"语义(管家长按弹窗、存储页
      *     长按删除…), 在别的页面会误触发别的长按操作。
      * 收藏结果(已收藏/失败/已取消 + 震动)由 os_pane 统一给出, 不在这里重复。 */
-    if (s_gamepad_nav_enabled && !s_gamepad_gamemode && bt_manager_is_connected()) {
+    if (s_gamepad_nav_enabled && !s_gamepad_gamemode && bt_manager_any_connected()) {
         static bool     fav_prev  = false;
         static bool     fav_fired = false;
         static uint32_t fav_t0    = 0;
@@ -1664,7 +1647,7 @@ menu_action_t input_get_action(void) {
      * 按键映射(只关 nav、不置 gamemode)时 F_EXIT 照常被当作被映射的键捕获.
      * 边沿触发 + released 守卫(防连接伊始卡键); 菜单模式交给下方导航块统一处理.
      * 硬件返回键(物理 BOOT)仍走 tick() 产生 MENU_ACTION_BACK. */
-    if (s_gamepad_gamemode && !s_gamepad_nav_enabled && bt_manager_is_connected()) {
+    if (s_gamepad_gamemode && !s_gamepad_nav_enabled && bt_manager_any_connected()) {
         static bool e_prev = false, e_released = true;
         bool e = bt_manager_is_key_pressed(F_EXIT);
         if (!e) e_released = true;
@@ -1681,7 +1664,12 @@ menu_action_t input_get_action(void) {
      *    防住"菜单一直往上滚". 正常键(空闲过)照常响应.
      * 3) hold-cap 重复: 方向键按住 NAV_REPEAT_DELAY 后每 NAV_REPEAT_RATE 重复, 但单次按住
      *    超过 NAV_HOLD_CAP_MS 即停止(释放丢失也不会无限滚, 需松开重按). A/B/HOME 仅边沿. */
-    if (s_gamepad_nav_enabled && bt_manager_is_connected()) {
+    /* ★ 2026-12-15 linit「键盘连着按任何键都没反应」根因修复:
+     *   原来门控是 bt_manager_is_connected()(手柄专属, 纯键盘返回 false) ⇒
+     *   纯键盘连着时整块导航从不执行, 键盘方向/确认位永远没人消费。
+     *   改成 any_connected()(任意 HID 设备) —— 手柄与键盘都进导航块,
+     *   统一由 bt_manager_is_key_pressed() 读取 (单一数据源)。 */
+    if (s_gamepad_nav_enabled && bt_manager_any_connected()) {
         /* 摇杆强制 4 方向键. 方向键按住时带自动重复(450ms后每110ms一次, 最长1.5s)
          * 实现菜单持续滚动; 回正=松手, A/B/HOME 仅边沿. */
         static const struct { func_t key; menu_action_t act; bool rpt; } nav[] = {
@@ -1719,7 +1707,7 @@ menu_action_t input_get_action(void) {
         if (s_nav_rearm_guard) {
             s_nav_rearm_guard = false;
             for (size_t i = 0; i < sizeof(nav) / sizeof(nav[0]); i++) {
-                bool raw = bt_manager_is_key_pressed(nav[i].key) || kbd_nav_raw(nav[i].key);
+                bool raw = bt_manager_is_key_pressed(nav[i].key);
                 if (!raw) continue;
                 st[i].prev_raw       = true;
                 st[i].debounced      = true;
@@ -1752,9 +1740,9 @@ menu_action_t input_get_action(void) {
                 s_last_any_ms = now_ms();
                 return nav[i].act;
             }
-            /* 手柄与蓝牙键盘的导航**同一个位图消费** —— 键盘按键由 input_kbd_event
-             * 合成到 kbd_nav_raw, 这里 OR 进来即可复用下面整套防抖/自动重复/长按逻辑。 */
-            bool raw = bt_manager_is_key_pressed(nav[i].key) || kbd_nav_raw(nav[i].key);
+            /* ★ 2026-12-15 统一数据源: 手柄 + 键盘共用 bt_manager 的物理键高位
+             *   (键盘 usage 在 bt_manager 统一位图里, 经 s_map 映射后由 is_key_pressed 读出)。 */
+            bool raw = bt_manager_is_key_pressed(nav[i].key);
             if (!raw) st[i].released_seen = true;   /* 见过松开 -> 标记为正常键 */
             /* 原始电平变化 -> 记录时刻; 防抖期内保持旧防抖态, 过滤短抖动 */
             if (raw != st[i].prev_raw) {
@@ -2075,7 +2063,9 @@ uint8_t input_get_held_gb_joypad(void) {
      * 顺序: 先释放过期的 → 再采样 → 有键时 input_mark_activity 重新升频。 */
     input_pm_boost_tick();
     uint8_t j = 0xFF;
-    if (bt_manager_is_connected()) {
+    /* ★ 2026-12-15: any_connected() 让纯蓝牙键盘也进手柄采样块 ——
+     * 键盘 usage 在 bt_manager 统一位图, is_key_pressed 会读到。 */
+    if (bt_manager_any_connected()) {
         if (bt_manager_is_key_pressed(F_UP))     j &= ~(1 << 6);
         if (bt_manager_is_key_pressed(F_DOWN))   j &= ~(1 << 7);
         if (bt_manager_is_key_pressed(F_LEFT))   j &= ~(1 << 5);
