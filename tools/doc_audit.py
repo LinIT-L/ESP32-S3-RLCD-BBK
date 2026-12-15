@@ -15,6 +15,9 @@
   4. 新增模块缺少说明        —— 扫 components/*/ 下有 CMakeLists.txt 但模块地图未提及的
   5. 重复内容                —— 文档间相同标题(三级及以上)出现在多处
   6. 矛盾表述                —— 同一文件里版本串不一致等已知易错点
+  7. 旧台账/事故日记残留     —— docs/ 下出现 "经验台账"/"LESSONS"/旧路径/日期流水账
+  8. 敏感信息泄漏            —— docs/ 下出现服务器 IP / 密钥路径 / token
+  9. AI 读取顺序             —— 开发总索引必须含四类文档且有固定顺序
 
 退出码: 0=无严重问题(可含 WARN), 1=存在 ERROR 项。
 """
@@ -28,9 +31,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, "docs")
 
 CORE_DOCS = [
-    "开发总索引.md", "模块地图.md", "API手册.md", "Lua应用.md", "UI模块.md",
-    "硬件配置.md", "系统开发.md", "综合手册.md",
+    "开发总索引.md", "需求与约束.md", "操作手册.md", "已知问题.md",
+    "模块地图.md", "API完整参考手册.md", "Lua应用.md", "UI模块.md",
+    "硬件配置.md", "系统开发.md", "综合手册.md", "应用约束.md",
 ]
+ADR_DOCS = ["adr/README.md", "adr/ADR-001-深睡外设隔离与音频自愈.md",
+            "adr/ADR-002-运行时与分发选型.md"]
 GEN_API = "手册/API完整参考手册.md"          # 生成工具的固定输出, 保留
 VERSION_H = "components/system/os/include/lintos_version.h"
 
@@ -122,6 +128,41 @@ for name in CORE_DOCS:
     vers.discard(pub)
     if len(vers) > 1:
         infos.append("[版本并存] docs/%s 出现多个版本号 %s (可能均属历史叙述,人工确认)" % (name, sorted(vers)))
+
+# ---- 7/8. 旧台账残留 + 敏感信息(只扫公开 docs/, 含 adr/) ----
+BANNED = [
+    (re.compile(r"经验台账"), "旧台账名 '经验台账'"),
+    (re.compile(r"LESSONS"), "旧台账名 'LESSONS'"),
+    (re.compile(r"docs/手册/|API手册\.md"), "失效旧路径 'docs/手册/' 或 'API手册.md'"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\b"), "服务器 IP:端口"),
+    (re.compile(r"bbk_linit_key|ghp_[A-Za-z0-9]+|一次性\s*PAT|root@"), "凭据/密钥路径"),
+]
+# 日期流水账: 形如 (2026-12-06) 的事故标注, 只允许 CHANGELOG 有日期
+DATE_TAG = re.compile(r"[（(]\s*20\d{2}-\d{2}-\d{2}\s*[）)]")
+# 正当豁免: 禁止说明行(⛔/不要/禁止/不存在/残留/grep)本身会提到这些词
+GUARD_LINE = re.compile(r"⛔|不要|禁止|不存在|残留|全库无|grep|无\s*`|本工具")
+GEN_DOC = "API完整参考手册.md"  # 生成文档, 内容源自源码注释, 不在文档层手改
+for name in [os.path.join("docs", n) for n in CORE_DOCS] + [os.path.join("docs", n) for n in ADR_DOCS]:
+    for ln, line in enumerate(rd(name).split("\n"), 1):
+        if GUARD_LINE.search(line):
+            continue
+        for pat, label in BANNED:
+            if pat.search(line):
+                errors.append("[残留/%s] %s:%d" % (label, name, ln))
+        if not name.endswith("CHANGELOG.md") and not name.endswith(GEN_DOC) and DATE_TAG.search(line):
+            errors.append("[事故日期] %s:%d 公开文档不应写日期流水账" % (name, ln))
+
+# ---- 9. AI 读取顺序 ----
+idx = rd("docs/开发总索引.md")
+for kw, label in [("需求与约束", "需求与约束"), ("操作手册", "操作手册"),
+                  ("已知问题", "已知问题"), ("adr/", "adr/")]:
+    if kw not in idx:
+        errors.append("[读取顺序] 开发总索引缺少 '%s'" % label)
+order = [idx.find(x) for x in ("需求与约束", "操作手册", "已知问题", "adr/")]
+if -1 not in order and order == sorted(order):
+    infos.append("[读取顺序] 需求与约束 → 操作手册 → 已知问题 → adr/, 符合 §1")
+else:
+    errors.append("[读取顺序] 四类文档在索引中出现顺序不符合 §1 固定顺序")
 
 # ---- 输出 ----
 print("=" * 64)

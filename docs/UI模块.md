@@ -19,6 +19,14 @@ UI 开发必须遵守本文件。API 参数查《API完整参考手册》；硬�
 - 复杂/整层弹窗用 `os_dialog_push()` + `on_render/on_key/on_touch`（如滚轮、进度、全屏键盘）；**页面内禁止自绘浮层**。
 - 全屏自定义层（如备份口令键盘）设 `touch_full=true`，否则触摸会被弹窗框的横向范围裁掉。
 
+### 弹窗导航 API（sel 移动唯一权威）
+
+- 上下左右移动选中项**一律调 `os_dialog_move_sel(ctx, d, dir)`**（`dir`: -1 上/左、+1 下/右），⛔ 禁止在页面 `on_key` 里手写 `d->sel = (...)` 循环/边界。
+- 循环规则（API 内部唯一实现）：`max_sel = no_footer ? count-1 : content_count`；`content_count` 即底部退出/返回行的 sel；到顶再上 → max_sel，到底再下 → 0；自动归零 `scroll_px` + 置脏。
+- 自定义 `on_key` 只处理自己的 `CONFIRM/BACK` 业务；方向键分支调 API 后 `return true`。全局默认（`dlg_action`）与设置页、蓝牙扫描页均已复用。
+- 滚动偏移 `dlg_layout()` 必须把退出行（sel==content_count）算进去滚到底，否则选中退出时列表视觉弹回顶部、看着像"选不到退出"。
+- 确认框两按钮的 LEFT/RIGHT `%n` 循环是独立语义（确定/取消黑块），不经此 API。
+
 ### 触摸命中
 
 - 底栏/返回行：退一级；主菜单则关闭。

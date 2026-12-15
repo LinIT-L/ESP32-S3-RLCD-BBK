@@ -32,10 +32,10 @@
 /* ===== 内部版本 (自测用, 小步走) ===== */
 #define LINTOS_VERSION_MAJOR   2
 #define LINTOS_VERSION_MINOR   3
-#define LINTOS_VERSION_PATCH   1
-#define LINTOS_VERSION_STR     "2.3.1"    /* 内部三段: 主.次.修订 */
-#define LINTOS_VERSION_DATE    "2026-12-13"
-#define LINTOS_VERSION_NAME    "\xe9\x9c\x87\xe5\x8a\xa8\xe5\xbc\x80\xe5\x85\xb3\xe5\xbc\x80\xe6\x9c\xba\xe7\x94\x9f\xe6\x95\x88 + \xe5\xbf\xab\xe6\x8d\xb7\xe6\xa0\x8f\xe9\x9d\x99\xe9\x9f\xb3\xe9\x94\xae + \xe5\x86\xb7\xe5\x90\xaf\xe5\x8a\xa8\xe8\xa7\xa6\xe6\x91\xb8\xe5\xa4\x8d\xe4\xbd\x8d"  /* 本次迭代主题: 2.1 性能监视器 + 应用商店与内存优化 */
+#define LINTOS_VERSION_PATCH   2
+#define LINTOS_VERSION_STR     "2.3.2"    /* 内部三段: 主.次.修订 */
+#define LINTOS_VERSION_DATE    "2026-12-16"
+#define LINTOS_VERSION_NAME    "\xe8\x93\x9d\xe7\x89\x99\xe9\x94\xae\xe7\x9b\x98\xe6\x94\xaf\xe6\x8c\x81 + \xe5\xb1\x8f\xe5\xb9\x95\xe5\x80\x92\xe7\xbd\xae + \xe8\xb0\x83\xe6\x95\xb4\xe6\x97\xb6\xe9\x97\xb4\xe5\x90\x88\xe5\xb9\xb6"  /* 本次迭代主题: 2.1 性能监视器 + 应用商店与内存优化 */
 
 /* ===== 取用接口 (实现: kernel/os_version.c) ===== */
 const char *os_version_public(void);  /* 对外: "1.3" */
