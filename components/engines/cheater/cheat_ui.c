@@ -67,7 +67,7 @@ bool cheat_ui_hotkey(void)
 /* ================= 触摸浮动图标 ================= */
 static bool cheat_float_visible(void)
 {
-    return input_has_touch() && !bt_manager_is_connected();
+    return input_has_touch() && !bt_manager_any_connected();
 }
 static int s_float_x = CUI_FLOAT_DFX;
 static int s_float_y = CUI_FLOAT_DFY;
@@ -265,7 +265,7 @@ static int cheat_menu_loop(st7305_handle_t *lcd, const char *const items[], int 
                            int back_val)
 {
     int sel = 0;
-    bool conn = bt_manager_is_connected();
+    bool conn = bt_manager_any_connected();
     bool up_prev = conn && bt_manager_is_key_pressed(F_UP);
     bool dn_prev = conn && bt_manager_is_key_pressed(F_DOWN);
     bool ok_prev = conn && bt_manager_is_key_pressed(F_CONFIRM);
@@ -349,7 +349,7 @@ static void kp_draw_cell(st7305_handle_t *lcd, int r, int c, const char *label, 
 /* 触摸(无手柄)模式命中可操作键/选项时补一次反馈震动; 空白无动作保持静默. */
 static void cui_touch_vib(void)
 {
-    if (!bt_manager_is_connected()) vibrator_click();
+    if (!bt_manager_any_connected()) vibrator_click();
 }
 
 static int cheat_value_edit(st7305_handle_t *lcd, const char *title, uint32_t *val)
@@ -359,7 +359,7 @@ static int cheat_value_edit(st7305_handle_t *lcd, const char *title, uint32_t *v
     bool up_prev = false, dn_prev = false, lf_prev = false, rt_prev = false;
     bool ok_prev = false, bk_prev = false;
     for (;;) {
-        bool conn = bt_manager_is_connected();
+        bool conn = bt_manager_any_connected();
         /* 触摸(无手柄)高亮: 手指按下的那一格才加黑 */
         bool touch_hl = false; int tr = 0, tc = 0;
         if (!conn) {
@@ -471,7 +471,7 @@ static int cheat_value_edit(st7305_handle_t *lcd, const char *title, uint32_t *v
  * 杜绝"小弹窗卡住只能按硬件返回"的问题. */
 static void cheat_wait_any_key(uint32_t ms)
 {
-    bool conn = bt_manager_is_connected();
+    bool conn = bt_manager_any_connected();
     bool any_prev = conn && (bt_manager_is_key_pressed(F_CONFIRM) ||
                              bt_manager_is_key_pressed(F_BACK) ||
                              bt_manager_is_key_pressed(F_UP));
@@ -589,7 +589,7 @@ static bool cheat_list_window(st7305_handle_t *lcd, const cheat_listsrc_t *src)
     cheat_flush_input();
     int sel = 0;
     bool changed = false;
-    bool conn = bt_manager_is_connected();
+    bool conn = bt_manager_any_connected();
     bool up_prev = conn && bt_manager_is_key_pressed(F_UP);
     bool dn_prev = conn && bt_manager_is_key_pressed(F_DOWN);
     bool ok_prev = conn && bt_manager_is_key_pressed(F_CONFIRM);
@@ -885,7 +885,7 @@ void cheat_ui_open(st7305_handle_t *lcd, const cheater_region_t *reg, cheater_bi
 
     /* 触摸(无手柄)模式: 屏蔽通用"按下即震", 让空白/无动作触碰静默,
      * 仅当真正命中可操作键/选项时由 cui_touch_vib() 补一次反馈. */
-    bool conn0 = bt_manager_is_connected();
+    bool conn0 = bt_manager_any_connected();
     if (!conn0) input_set_key_sim_ctx_block(true);
 
     for (;;) {

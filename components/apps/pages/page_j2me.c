@@ -130,7 +130,7 @@ static void js_run(const char *path)
     virtual_keys_set_hide_selsta(false);
     virtual_keys_set_pill_labels(NULL, NULL);
     virtual_keys_set_enabled(s_cfg.vk == 1 ||
-                             (s_cfg.vk == 2 && !bt_manager_is_connected()));
+                             (s_cfg.vk == 2 && !bt_manager_any_connected()));
 
     bool exit_req = false;
     bool paused_for_ss = false;    /* 与 page_engine 一致: 屏保期间暂停引擎, 消除抢屏 */

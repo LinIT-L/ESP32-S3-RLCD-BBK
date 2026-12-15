@@ -44,6 +44,7 @@ static int  s_time_field = 0;      /* 0=年 1=月 2=日 3=时 4=分 5=秒 */
 static int s_fx[TIME_FIELD_N];   /* 字段列起始 x (渲染/触摸共用, 每帧刷新) */
 static int s_fw[TIME_FIELD_N];   /* 字段列宽 (数值+单位) */
 static int s_time_mode = 0;      /* 0=日期(年/月/日) 1=时间(时/分/秒) */
+static bool s_time_combo = false; /* ★ 2026-12-15: 合并「调整时间」: 日期确认→时间确认→一次保存 */
 
 /* 单列滚轮: 服务「壁纸时间」(NVS os_wp/min) 与「关机时间」(NVS os_wp/wp_shut) */
 #define SLEEP_NS "os_wp"
@@ -331,6 +332,13 @@ static void wheel_adjust(int col, int delta) {
 }
 /* 确认: 单列→NVS+对应延时; 时间→RTC */
 static void wheel_confirm(ui_ctx_t *ctx) {
+    /* ★ 2026-12-15 合并「调整时间」: 第一段(日期)确认 → 切到时间滚轮; 第二段确认才写 RTC */
+    if (!s_wheel_sleep && s_time_combo && s_time_mode == 0) {
+        s_time_mode = 1;
+        s_time_field = tm_first();
+        ctx->needs_redraw = true;
+        return;
+    }
     if (s_wheel_sleep) {
         const int kind = s_wheel_kind;        /* 0=壁纸时间 1=关机时间 */
         wheel_confirm_save(ctx);
@@ -465,7 +473,8 @@ void settings_time_open_datetime(ui_ctx_t *ctx, int mode) {
         if (ct) s_edit_tm = *ct;
         s_edit_valid = true;
     }
-    s_time_mode  = (mode == 1) ? 1 : 0;   /* 0=日期 1=时间 */
+    s_time_combo = (mode == 2);           /* ★ 合并模式: 先调日期, 确认后再调时间 */
+    s_time_mode  = (mode == 1) ? 1 : 0;   /* 0=日期 1=时间 (合并模式从日期开始) */
     s_time_field = tm_first();
     s_wheel_sleep = 0;
     os_dlg_stack_t dlg;

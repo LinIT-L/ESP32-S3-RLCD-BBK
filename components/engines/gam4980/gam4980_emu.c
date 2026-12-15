@@ -1747,7 +1747,7 @@ game_exit_result_t gam4980_emu_run(void) {
         virtual_keys_set_pill_labels(NULL, NULL);
     }
     if (s_vkey == 1) virtual_keys_set_enabled(true);
-    else if (s_vkey == 2) virtual_keys_set_enabled(!bt_manager_is_connected());
+    else if (s_vkey == 2) virtual_keys_set_enabled(!bt_manager_any_connected());
     else virtual_keys_set_enabled(false);
     gam4980_cheat_attach();   /* 登记本局游戏 RAM 给独立修改机插件 (浮动图标+热键呼出) */
     s_home_prev = false;  /* 每次进入游戏重置退出键边沿状态 */
@@ -1840,7 +1840,7 @@ game_exit_result_t gam4980_emu_run(void) {
          *   为"未连接" ⇒ 虚拟手柄显示出来; 之后手柄连上了也没人再评估, 就一直挂着。
          *   自动档(2) 每帧跟随: 连上即收起, 断开即恢复。手动开(1)/关(0) 不受影响。 */
         if (s_vkey == 2)
-            virtual_keys_set_enabled(!bt_manager_is_connected());
+            virtual_keys_set_enabled(!bt_manager_any_connected());
         if (virtual_keys_is_enabled()) {
             /* 多点触控: 第一指控方向/摇杆, 第二指只控 A/B/SEL/STA (与通用模拟器一致) */
             tp_point_t pts[TP_MAX_POINTS];

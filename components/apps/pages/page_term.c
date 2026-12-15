@@ -1095,6 +1095,10 @@ static void term_text_sink(int act, char ch)
     case BTK_ACT_RIGHT: if (s_cur < s_ci) s_cur++; break;
     default: break;   /* HOME/END/DEL/PGUP/PGDN: 终端暂不需要, 不响应 */
     }
+    /* ★ 2026-12-15: 蓝牙键盘输入改了 s_cmd/历史/帮助态, 必须请求重绘 ——
+     *   主循环只在 needs_redraw 时才渲染, 原来这里不置脏 ⇒ 字符已进 s_cmd
+     *   但屏幕不刷新, 表现为"终端里键盘按了没反应"。 */
+    os_request_redraw();
 }
 
 static void term_reset(ui_ctx_t *ctx) {

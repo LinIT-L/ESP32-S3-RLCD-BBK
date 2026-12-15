@@ -196,9 +196,11 @@ void os_screensaver_force_enter(void)
      *   阅读器每帧渲染都会 st7305_set_rotation(lcd, s_rot, s_pfb) 重新绑定,
      *   唤醒后它重绘一次就自动回到用户选的方向 (见 book_render)。
      */
-    st7305_reset_rotation(s_ss_lcd);
-    ui_set_rotation_mode(0);      /* 与 reset_rotation 同语义: 0 → 横屏 400×300 */
-    input_set_screen_rotation(0);
+    /* ★ 2026-12-15: 改为"恢复到系统方向" —— 全局「屏幕倒置」开着时保持 180°, 不被屏保复位回 0°. */
+    {
+        int srot = ui_screen_invert_restore(s_ss_lcd);
+        input_set_screen_rotation(srot);
+    }
 
     s_ss_active = true;
     s_ss_manual = true;
@@ -1078,11 +1080,28 @@ static void ss_supervisor_task(void *arg) {
              *   以前这里手工列 wp_media_busy + s_idle_hold + input_game_key_held 三项,
              *   新增活动源(下载)时容易漏一处, 造成"息屏了但关机不判"的口径分裂。
              *   wp_ss_delay_ms() 返回「壁纸时间」档位(os_wp/min): UINT32_MAX = 档位 0
-             *   (不自动进入壁纸); 省电模式只负责把该档位改写成 1 分, 不做运行时门控。 */
-            if (!wp_activity_busy() && last_in != 0 &&
-                now - last_in >= wp_ss_delay_ms()) {
-                ESP_LOGD(WP_TAG, "独立监视: 空闲超时, 强制进入壁纸");
-                os_screensaver_force_enter();
+             *   (不自动进入壁纸); 省电模式只负责把该档位改写成 1 分, 不做运行时门控。
+             * ★ 2026-12-16 (linit): 「壁纸时间=不进入」但「关机时间」已设 ⇒ 不进屏保,
+             *   闲置满「关机时间」直接自动关机 (不再因不进壁纸而让关机档位失效);
+             *   同样受关机门禁(wp_shutdown_busy / USB 抑制)约束, 插 USB 不关机。 */
+            {
+                uint32_t delay_ms = wp_ss_delay_ms();
+                uint32_t shut_ms  = wp_ss_run_ms();
+                if (!wp_activity_busy() && last_in != 0) {
+                    uint32_t idle = now - last_in;
+                    if (delay_ms != UINT32_MAX && idle >= delay_ms) {
+                        ESP_LOGD(WP_TAG, "独立监视: 空闲超时, 强制进入壁纸");
+                        os_screensaver_force_enter();
+                    } else if (delay_ms == UINT32_MAX && shut_ms != UINT32_MAX &&
+                               !wp_shutdown_busy() && !wp_usb_present() &&
+                               idle >= shut_ms) {
+                        ESP_LOGI(WP_TAG, "壁纸时间=不进入: 空闲 %us 达关机时间, 直接自动关机",
+                                 (unsigned)(idle / 1000u));
+                        s_ss_shutdown = true;
+                        vTaskSuspend(xTaskGetCurrentTaskHandle());
+                        continue;
+                    }
+                }
             }
             /* ★ 2026-11-08 审计优化 (A2): 桌面态原来是 250ms 轮询 —— 这在浅睡下就是
              *   "最多睡 250ms 就被叫醒", 把浅睡收益砍掉一大半。

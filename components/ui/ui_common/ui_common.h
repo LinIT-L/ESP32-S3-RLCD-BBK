@@ -33,6 +33,13 @@ void ui_set_portrait(bool on);   /* true → 300×400 竖屏; false → 400×300
 void ui_set_rotation_mode(int rot);
 bool ui_is_portrait(void);
 
+/* ★ 2026-12-15 屏幕倒置 (180°) 全局设置 — 设置→显示与声音 切换, NVS 持久化在 apps 层.
+ *   restore(): 把显示栈恢复到系统方向(横屏 / 倒置开则 180°), 返回触摸旋转码(0/1).
+ *   调用方随后 input_set_screen_rotation(返回值): 切页(os_core)/屏保(wallpapers)/设置切换. */
+bool ui_screen_invert_get(void);
+void ui_screen_invert_set(bool on);
+int  ui_screen_invert_restore(st7305_handle_t *lcd);
+
 /* 8x12 ASCII 字体 (缩放 2x = 16x24, 与中文字体等高).
  * 历史定义于 menu_system.c, keyboard.c / terminal.c 直接 extern 引用同一符号. */
 extern const uint8_t (*FONT8X12)[16];

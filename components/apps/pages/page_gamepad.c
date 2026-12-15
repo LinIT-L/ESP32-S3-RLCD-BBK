@@ -601,16 +601,27 @@ static bool scan_dlg_key(ui_ctx_t *ctx, os_dlg_stack_t *d, os_action_t a, void *
      *   且扫描中设备数变化会重建列表 ⇒ 表现为"反复跳第一个, 选不中下面的设备"。
      *   在扫描弹窗内把 RIGHT/LEFT 收敛成"向下/向上选且**不绕回**", 到底停住;
      *   CONFIRM 仍连接、BACK 仍退出。触摸/手柄机型的 LEFT/RIGHT 也顺手统一为非循环。 */
-    if (a == OS_ACTION_RIGHT || a == OS_ACTION_LEFT) {
-        if (d->count > 1) {
-            if (a == OS_ACTION_RIGHT) { if (d->sel < d->count - 1) d->sel++; }
-            else                      { if (d->sel > 0) d->sel--; }
-            ctx->needs_redraw = true;
-        }
+    if (a == OS_ACTION_RIGHT || a == OS_ACTION_LEFT ||
+        a == OS_ACTION_DOWN  || a == OS_ACTION_UP) {
+        /* 四方向统一走导航 API —— 循环含退出行, 与全局默认一致.
+         * 扫描列表末项是设备名(非"返回") ⇒ content_count=count, 退出行 sel=count,
+         * 与下方 CONFIRM 的 d->sel>=d->count 判据同口径。 */
+        os_dialog_move_sel(ctx, d,
+            (a == OS_ACTION_LEFT || a == OS_ACTION_UP) ? -1 : +1);
         return true;
     }
     if (a == OS_ACTION_CONFIRM) {
         if (s_scan_wait_bt) return true;   /* 栈还没起: 确认无意义, 别去重扫 */
+        /* 底部退出/返回行(sel==count): 确认=退出扫描窗, 别当死键 */
+        if (d->sel >= d->count) {
+            s_auto_rc_pending = false;
+            scan_wait_bt_clear();
+            bt_manager_stop_scan();
+            d->on_poll = NULL;
+            s_scan_n = 0;
+            os_dialog_pop(ctx);
+            return true;
+        }
         if (s_scan_n > 0 && d->sel >= 0 && d->sel < s_scan_n) {
             bt_manager_stop_scan();
             enter_connect_dlg(ctx, &s_scan_devs[d->sel]);
@@ -944,8 +955,11 @@ static bool map_touch(ui_ctx_t *ctx, os_dlg_stack_t *d, int x, int y, void *ud) 
 }
 
 static void start_key_mapping(ui_ctx_t *ctx) {
-    if (!bt_manager_is_connected()) {
-        os_dialog_toast(ctx, "\xe8\xaf\xb7\xe5\x85\x88\xe8\xbf\x9e\xe6\x8e\xa5\xe6\x89\x8b\xe6\x9f\x84"); /* 请先连接手柄 */
+    /* ★ 2026-12-15: 纯蓝牙键盘连着时 is_connected()=false(键盘不算手柄),
+     *   原来这一句把"按键映射"菜单选项挡死 ⇒ 键盘用户点进去只弹"请先连接手柄"。
+     *   改成 any_connected(): 手柄或键盘连着都能手动进向导。 */
+    if (!bt_manager_any_connected()) {
+        os_dialog_toast(ctx, "\xe8\xaf\xb7\xe5\x85\x88\xe8\xbf\x9e\xe6\x8e\xa5\xe8\xae\xbe\xe5\xa4\x87"); /* 请先连接设备 */
         return;
     }
     /* ★ 消费"待映射待办" —— 无论从哪条路进向导(本页连接成功 / 本页菜单),

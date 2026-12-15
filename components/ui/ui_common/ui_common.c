@@ -28,6 +28,38 @@ void ui_set_rotation_mode(int rot) {
 }
 bool ui_is_portrait(void) { return s_ui_w != UI_SCREEN_W; }
 
+/* ★ 2026-12-15 「屏幕倒置」全局设置 (设置→显示与声音):
+ *   180° 由驱动在送屏前翻转 fb 完成 (与阅读器 s_rot=1 同一机制, 需要一块 15000B flip 缓冲).
+ *   状态放这里: os_core 切页 / 屏保复位 / 设置切换 三处都经 ui_screen_invert_restore(),
+ *   保证"倒置开着时, 退出竖屏页/切页/进屏保 之后仍保持倒置", 不被旧的"一律复位为 0"冲掉。 */
+static bool     s_scr_inv = false;
+static uint8_t *s_scr_inv_buf = NULL;   /* 180° 翻转输出缓冲 (PSRAM, 首次启用时分配) */
+
+bool ui_screen_invert_get(void) { return s_scr_inv; }
+void ui_screen_invert_set(bool on) { s_scr_inv = on; }
+
+/* 把显示栈恢复到"系统方向" (横屏; 全局倒置开 → 180°).
+ * 返回应设置的触摸旋转码 (0/1), 调用方调 input_set_screen_rotation(返回值). */
+int ui_screen_invert_restore(st7305_handle_t *lcd)
+{
+    if (!lcd) return 0;
+    if (s_scr_inv) {
+        if (!s_scr_inv_buf) {
+            s_scr_inv_buf = heap_caps_malloc((UI_SCREEN_W * UI_SCREEN_H) / 8,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (s_scr_inv_buf) {
+            st7305_reset_rotation(lcd);          /* 先把面板 MADCTL/窗口拉回横屏 (可能来自竖屏) */
+            st7305_set_rotation(lcd, 1, s_scr_inv_buf);
+            ui_set_rotation_mode(1);              /* 180° 仍是横屏 400×300 */
+            return 1;
+        }
+    }
+    st7305_reset_rotation(lcd);
+    ui_set_rotation_mode(0);
+    return 0;
+}
+
 /* 主菜单/应用管理侧栏图标位图: 由本组件内置 (icons_main.inc / cat_icons.inc), 单一来源.
  * ui_common 为唯一持有者, 其他模块经 ui_common.h extern 引用. */
 #include "icons_main.inc"

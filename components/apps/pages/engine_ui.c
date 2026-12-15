@@ -193,7 +193,7 @@ void eng_ui_settings_select(ui_ctx_t *ctx, os_pane_t *p, int item)
  *   只在 s_evk==2 生效: 手动开(1)即使接着手柄也照用户设置显示, 手动关(0)永不显示。 */
 void eng_ui_auto_follow(void)
 {
-    if (s_evk == 2) virtual_keys_set_enabled(!bt_manager_is_connected());
+    if (s_evk == 2) virtual_keys_set_enabled(!bt_manager_any_connected());
 }
 
 /* ==== 双栏页面骨架 ==== */

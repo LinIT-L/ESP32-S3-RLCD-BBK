@@ -159,18 +159,17 @@ bool os_push(ui_ctx_t *ctx, os_page_t page)
      *   只看 ui_screen_w() 会漏掉 180°(r_flip1) 这种情况 —— 它不改逻辑宽高,
      *   但送屏前要做内存翻转, 残留下来就是"界面上下颠倒"。
      *   ⚠ 覆盖页(弹窗)不动: 阅读器里弹窗必须保持竖屏。 */
-    bool rot_dirty = (ctx->lcd && (ctx->lcd->pt_pfb || ctx->lcd->r_flip1));
-    if (!overlay && (ui_is_portrait() || rot_dirty)) {
-        /* ★ 2026-11-22: 用驱动层的**完整复位**而不是 st7305_set_rotation(lcd,0,NULL)。
-         *   后者只清绘制缓冲 (pt_pfb/pt_rot/r_flip1), **不动控制器**; 而这条兜底路径的
-         *   职责是"把系统拉回横屏", 面板侧 MADCTL 与地址窗口也必须一起回横屏,
-         *   否则 fb 内容正确也会被面板再转一次 —— 表现就是"整屏侧着"。
-         *   驱动里本来就有 st7305_reset_rotation() 做全套, 这里用它 (单一实现)。
-         *   只在切页时调一次, 多发几条 SPI 命令的开销可忽略。 */
-        if (ctx->lcd) st7305_reset_rotation(ctx->lcd);
-        ui_set_rotation_mode(0);
-        input_set_screen_rotation(0);
-        ctx->map_touch = NULL;
+    /* ★ 2026-12-15: 「屏幕倒置」全局设置开着时, 180° 也是合法系统方向 (r_flip1 常驻).
+     *   判据区分: 竖屏/竖屏缓冲残留、或 r_flip1 与全局倒置不一致 ⇒ 才需要恢复到系统方向. */
+    if (!overlay && ctx->lcd) {
+        bool inv = ui_screen_invert_get();
+        bool rot_dirty = (ctx->lcd->pt_pfb != NULL) ||
+                         (inv ? (ctx->lcd->r_flip1 == NULL) : (ctx->lcd->r_flip1 != NULL));
+        if (ui_is_portrait() || rot_dirty) {
+            int rot = ui_screen_invert_restore(ctx->lcd);
+            input_set_screen_rotation(rot);
+            ctx->map_touch = NULL;
+        }
     }
 
     s_cur_mod        = m;

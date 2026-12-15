@@ -2,7 +2,7 @@
  * page_settings.c — 设置 页面模块.
  *
  * 用 os_dialog 弹窗栈呈现: 主菜单 4 项 (显示配置/声音调整/无线连接/系统信息).
- *   - 显示与声音: 声音开关 / 字体字号 / 黑暗模式 / 调整日期 / 修改时间
+ *   - 显示与声音: 声音开关 / 字体 / 屏幕倒置 / 调整时间 / 黑暗模式
  *     (★ 2026-11-24: 「字体修改」二级入口与宋/黑体切换已删除, 字号直接在主菜单)
  *   - 声音调整: 声音开关 / 音量设置 / 震动开关
  *   - 无线连接: 蓝牙开关 / WiFi 开关 (开后显示"连接WiFi") / 连接WiFi → WiFi 键盘页
@@ -74,6 +74,7 @@ static const char *const s_set_items[5] = {
  * 面板反色 (黑↔白) 由 st7305_set_inversion 实现; "暗黑UI"在进入游戏时自动恢复正常,
  * 退出游戏恢复反色 — 由 service tick 监听 input_is_game_mode() 驱动. */
 static int s_dark = 0;   /* 0/1/2 */
+static bool s_scr_inv = false;   /* ★ 2026-12-15: 屏幕倒置 (180°, NVS "scrinv") */
 /* V1.3.x: 保存 lcd 供 gamemode 回调同步反色 (游戏阻塞主循环, service tick 不生效,
  * 需在进出游戏瞬间由 input_set_gamemode_cb 即时调用 settings_dark_apply_lcd) */
 static st7305_handle_t *s_dark_lcd = NULL;
@@ -110,6 +111,19 @@ void settings_apply_dark(st7305_handle_t *lcd) {
 }
 /* 保存暗黑模式 (写新 key "darkm", 不污染旧 key) */
 static void settings_save_dark(void) { settings_save_u8("darkm", (uint8_t)s_dark); }
+/* ★ 2026-12-15: 开机应用「屏幕倒置」(读 NVS "scrinv" → 恢复显示方向; main 在 LCD 就绪后调用,
+ *   与 settings_apply_dark 同级: 早于 Logo 绘制, 开机第一帧就是用户要的方向). */
+void settings_apply_screen_invert(st7305_handle_t *lcd) {
+    s_scr_inv = false;
+    nvs_handle_t h;
+    if (nv_open(SET_NS, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nv_get_u8(h, "scrinv", &v) == ESP_OK) s_scr_inv = (v != 0);
+        nv_close(h);
+    }
+    ui_screen_invert_set(s_scr_inv);
+    input_set_screen_rotation(ui_screen_invert_restore(lcd));
+}
 static void settings_load(void) {
     nvs_handle_t h;
     if (nv_open(SET_NS, NVS_READONLY, &h) != ESP_OK) return;
@@ -374,10 +388,17 @@ static void on_av_select(ui_ctx_t *ctx, int result, void *ud) {
     case 1:                                      /* 字体:大小 —— 点一下 16px ⇄ 24px */
         settings_font_size_set(font_size_get() == 0 ? 4 : 0);
         break;
-    case 2: open_dark_dlg(ctx); return;          /* 黑暗模式: 压三级弹窗, 本层保持 */
-    case 3: case 4:                              /* 调整日期 / 修改时间 */
-        settings_time_open_datetime(ctx, (result == 3) ? 0 : 1);
+    case 2: {                                    /* ★ 2026-12-16 屏幕倒置 (180°) */
+        s_scr_inv = !s_scr_inv;
+        settings_save_u8("scrinv", s_scr_inv ? 1 : 0);
+        ui_screen_invert_set(s_scr_inv);
+        input_set_screen_rotation(ui_screen_invert_restore(ctx->lcd));
+        break;
+    }
+    case 3:                                      /* ★ 2026-12-16 调整时间: 日期+时间合并流程 */
+        settings_time_open_datetime(ctx, 2);
         return;
+    case 4: open_dark_dlg(ctx); return;          /* 黑暗模式: 压三级弹窗, 本层保持 */
     default: return;
     }
     os_dialog_pop(ctx);
@@ -387,19 +408,20 @@ static void on_av_select(ui_ctx_t *ctx, int result, void *ud) {
 static void open_av_dlg(ui_ctx_t *ctx, int sel) {
     char items[5][40];
     const char *ptrs[5];
-    /* ★ 2026-11-24 linit: ①「字体修改」二级入口删除, 字号直接进主菜单;
-     *   ②宋体/黑体切换项删除; ③顺序 = 声音 → 字体 → 黑暗模式 → 日期 → 时间。
-     *   ④标签**直接显示当前档位**:「字体:大」=24px /「字体:小」=16px。
-     *     两档各自命中自己的原生宋体 (16px=文泉驿点阵宋16, 24px=HZK24S), 见 glyph.c;
-     *     点一下在大小之间切换, 切完整屏立即按新字号重绘。 */
+    /* ★ 2026-12-16: 顺序 = 声音 → 字体 → 屏幕倒置 → 调整时间 → 黑暗模式。
+     *   ①标签**直接显示当前档位**:「字体:大」=24px /「字体:小」=16px;
+     *   ②「屏幕倒置」= 180° 全局显示, 开/关即时生效并持久化;
+     *   ③「调整时间」= 原「调整日期」+「修改时间」合并 (先调日期、确认后调时间,
+     *     最后确认一次性写 RTC); ④「黑暗模式」= 三态压三级弹窗。 */
     snprintf(items[0], sizeof(items[0]), "\xe5\xa3\xb0\xe9\x9f\xb3:%s",                            /* 声音:%s */
              audio_player_is_muted() ? "\xe5\x85\xb3" : "\xe5\xbc\x80");                           /* 关 / 开 */
     /* 字体:大/小 —— font_size_get() 0=16px, 4=24px (与 settings_font_size 的档位表一致) */
     snprintf(items[1], sizeof(items[1]), "\xe5\xad\x97\xe4\xbd\x93:%s",                            /* 字体:%s */
              font_size_get() == 0 ? "\xe5\xb0\x8f" : "\xe5\xa4\xa7");                              /* 小(16px) / 大(24px) */
-    snprintf(items[2], sizeof(items[2]), "\xe9\xbb\x91\xe6\x9a\x97\xe6\xa8\xa1\xe5\xbc\x8f");      /* 黑暗模式 */
-    snprintf(items[3], sizeof(items[3]), "\xe8\xb0\x83\xe6\x95\xb4\xe6\x97\xa5\xe6\x9c\x9f");      /* 调整日期 */
-    snprintf(items[4], sizeof(items[4]), "\xe4\xbf\xae\xe6\x94\xb9\xe6\x97\xb6\xe9\x97\xb4");      /* 修改时间 */
+    snprintf(items[2], sizeof(items[2]), "\xe5\xb1\x8f\xe5\xb9\x95\xe5\x80\x92\xe7\xbd\xae:%s",    /* 屏幕倒置:%s */
+             s_scr_inv ? "\xe5\xbc\x80" : "\xe5\x85\xb3");                                          /* 开 / 关 */
+    snprintf(items[3], sizeof(items[3]), "\xe8\xb0\x83\xe6\x95\xb4\xe6\x97\xb6\xe9\x97\xb4");      /* 调整时间 */
+    snprintf(items[4], sizeof(items[4]), "\xe9\xbb\x91\xe6\x9a\x97\xe6\xa8\xa1\xe5\xbc\x8f");      /* 黑暗模式 */
     for (int i = 0; i < 5; i++) ptrs[i] = items[i];
     sel = (sel < 0) ? 0 : (sel > 4 ? 4 : sel);
     os_dialog_list(ctx, "", ptrs, 5, sel, on_av_select, NULL);
@@ -498,13 +520,9 @@ static bool settings_main_key(ui_ctx_t *ctx, os_dlg_stack_t *d, os_action_t a, v
     (void)ud;
     switch (a) {
     case OS_ACTION_UP:
-        d->sel = (d->sel > 0) ? (d->sel - 1) : 4;   /* ★ 2026-10-17: 首尾循环(原来夹紧在 0) */
-        ctx->needs_redraw = true;
-        if (0) { }
-        return true;
     case OS_ACTION_DOWN:
-        d->sel = (d->sel < 4) ? (d->sel + 1) : 0;   /* 5 项 (含喝杯水), 首尾循环 */
-        ctx->needs_redraw = true;
+        /* 统一导航 API —— 循环含底部退出行, 不再硬编码 4 (曾导致选不到退出). */
+        os_dialog_move_sel(ctx, d, (a == OS_ACTION_UP) ? -1 : +1);
         return true;
     case OS_ACTION_CONFIRM:
         if (d->sel >= d->count) return false;   /* 底部"返回"行 → 默认处理 (关闭) */

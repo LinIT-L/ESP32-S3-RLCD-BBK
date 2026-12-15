@@ -2,7 +2,7 @@
  * settings_time.h — 设置页「日期/时间」与「壁纸时间/关机时间」（2026-12-13 抽出）
  *
  * 实现见 apps/settings_time.c。两块都用滚轮弹窗：
- *   · settings_time_open_datetime(mode)  日期/时间 3 列滚轮（mode 0=日期 1=时间），确认即写 RTC
+ *   · settings_time_open_datetime(mode)  日期/时间 3 列滚轮（mode 0=日期 1=时间 2=合并: 先日期后时间），确认即写 RTC
  *   · settings_time_open_wp_min()    壁纸时间（NVS os_wp/min）
  *   · settings_time_open_shut_min()  关机时间（NVS os_wp/wp_shut）
  *
@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-void settings_time_open_datetime(ui_ctx_t *ctx, int mode);   /* mode: 0=日期(年/月/日) 1=时间(时/分/秒) */
+void settings_time_open_datetime(ui_ctx_t *ctx, int mode);   /* mode: 0=日期 1=时间 2=调整时间(日期→时间合并) */
 void settings_time_open_wp_min(ui_ctx_t *ctx);
 void settings_time_open_shut_min(ui_ctx_t *ctx);
 

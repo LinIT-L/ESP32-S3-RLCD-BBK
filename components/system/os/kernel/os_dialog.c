@@ -201,8 +201,16 @@ static void dlg_layout(const os_dlg_stack_t *d, dlg_layout_t *L) {
     L->visible = area_h / DLG_LINE_H;
     if (L->visible < 1) L->visible = 1;
     L->scroll = 0;
-    if (d->sel >= L->visible && d->sel < L->content_count)
-        L->scroll = d->sel - L->visible + 1;
+    /* ★ 底部退出/返回行的 sel == content_count: 内容区也必须滚到底.
+     * 原条件 `sel < content_count` 把退出行排除 ⇒ 选中退出时 scroll 弹回 0,
+     * 列表视觉上"滚回第一/第二", 看着像选不到退出 (蓝牙/设置长列表实测).
+     * 把 sel 夹到 content_count 再推导, 退出行与最后一项共享"滚到底"的 scroll. */
+    {
+        int s4 = d->sel;
+        if (s4 > L->content_count) s4 = L->content_count;
+        if (s4 >= L->visible && L->content_count > 0)
+            L->scroll = s4 - L->visible + 1;
+    }
     /* 拖动产生的滚动位置必须独立保存, 不能只靠上一行从 sel 反推:
      * 拖动时镜像把 sel 写成"可视首行"(如 2), 下一帧反推成 0 ⇒ 拖一半弹回顶部, 停不到底.
      * 规则: sel 仍落在拖动窗口内才采用 scroll_row; 按键把 sel 移出窗口时回落到 sel 推导值
@@ -276,6 +284,19 @@ static int dlg_content_count(const os_dlg_stack_t *d) {
         c--;
     return c;
 }
+/* ★ 统一列表导航(给页面自定义 on_key 复用) —— 循环规则唯一权威, 与 dlg_action 默认一致.
+ * 详见 os.h 声明. 只改 sel/滚动状态, 不碰 CONFIRM/BACK 业务。 */
+bool os_dialog_move_sel(ui_ctx_t *ctx, os_dlg_stack_t *d, int dir) {
+    if (!d || d->count <= 0 || dir == 0) return false;
+    int max_sel = d->no_footer ? (d->count - 1) : dlg_content_count(d);
+    if (max_sel <= 0) return false;
+    if (dir < 0)      d->sel = (d->sel > 0) ? (d->sel - 1) : max_sel;   /* 上/左: 到顶绕到退出行 */
+    else              d->sel = (d->sel < max_sel) ? (d->sel + 1) : 0;   /* 下/右: 退出行绕回第一项 */
+    d->scroll_px = 0;
+    if (ctx) ctx->needs_redraw = true;
+    return true;
+}
+
 static const char *dlg_ret_text(const os_dlg_stack_t *d) {
     if (d->footer[0]) return d->footer;   /* 自定义底部标签 (文件浏览: 返回/退出) */
     if (!d->no_footer && d->count > 0 &&
@@ -748,19 +769,14 @@ static void dlg_action(ui_ctx_t *ctx, os_action_t a) {
     /* 自定义按键: 消费则不再走默认 */
     if (d->on_key && d->on_key(ctx, d, a, d->ud)) return;
     int content_count = dlg_content_count(d);   /* 不含底部返回行 */
-    int max_sel = d->no_footer ? (d->count - 1) : content_count;   /* list 含底部返回行 */
     switch (a) {
-    /* 首尾循环(到底再按回第一条) + LEFT/RIGHT 等同 UP/DOWN:
-     * 无触摸机型只有物理方向键, 四个方向都要能翻. */
+    /* 上下导航统一走 os_dialog_move_sel —— 循环规则唯一权威(含底部退出行).
+     * 之前散在各页面 on_key 手写, 反复出现"上限漏退出行/硬编码 4"的坑. */
     case OS_ACTION_UP:
-        d->sel = (d->sel > 0) ? (d->sel - 1) : max_sel;
-        d->scroll_px = 0;   /* 按键导航吸附回正 */
-        ctx->needs_redraw = true;
+        os_dialog_move_sel(ctx, d, -1);
         break;
     case OS_ACTION_DOWN:
-        d->sel = (d->sel < max_sel) ? (d->sel + 1) : 0;
-        d->scroll_px = 0;   /* 按键导航吸附回正 */
-        ctx->needs_redraw = true;
+        os_dialog_move_sel(ctx, d, +1);
         break;
     case OS_ACTION_CONFIRM:
         /* 物理键激活也置脏 (与触摸选中一致): 立即请求重绘, 否则界面要到下次输入才刷新 */
@@ -781,14 +797,9 @@ static void dlg_action(ui_ctx_t *ctx, os_action_t a) {
             if (a == OS_ACTION_LEFT) d->sel = (d->sel + n - 1) % n;
             else d->sel = (d->sel + 1) % n;
             ctx->needs_redraw = true;
-        } else if (!d->no_footer && max_sel >= 0) {
-            /* 列表弹窗左右键也能翻, 且首尾循环 (无触摸机型只有方向键时不能用半套键). */
-            int n = max_sel + 1;
-            if (a == OS_ACTION_LEFT) d->sel = (d->sel > 0) ? (d->sel - 1) : max_sel;
-            else                     d->sel = (d->sel < max_sel) ? (d->sel + 1) : 0;
-            (void)n;
-            d->scroll_px = 0;
-            ctx->needs_redraw = true;
+        } else if (!d->no_footer && content_count > 0) {
+            /* 列表弹窗左右键等同上下键, 统一走导航 API (循环含退出行). */
+            os_dialog_move_sel(ctx, d, (a == OS_ACTION_LEFT) ? -1 : +1);
         }
         break;
     default:

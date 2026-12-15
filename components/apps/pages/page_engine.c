@@ -316,7 +316,7 @@ static void eng_task_run_loop(ui_ctx_t *ctx, eng_loop_ops_t *ops) {
      * ★ 2026-11-24 linit「开了自动隐藏, 用手柄时虚拟手柄还显示」: 原来这里只判
      *   `s_evk != 0`, **自动档等于永远显示**(根本没看手柄) —— 自动形同虚设。
      *   自动 = 没有实体手柄连接时才显示; 手柄连/断由下面循环里每帧跟随。 */
-    virtual_keys_set_enabled(eng_ui_evk() == 1 || (eng_ui_evk() == 2 && !bt_manager_is_connected()));
+    virtual_keys_set_enabled(eng_ui_evk() == 1 || (eng_ui_evk() == 2 && !bt_manager_any_connected()));
     /* 应用引擎优化: 灰度总开关 + 抗锯齿档位.
      * 灰度开 → 按抗锯齿选 4档(aa=0)/5档(aa=1)点聚灰度; 灰度关 → 纯黑白.
      * GB/GBC/NES 共用 board_shim 灰度. */
