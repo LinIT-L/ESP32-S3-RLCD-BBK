@@ -1584,6 +1584,10 @@ bool input_touch_last_action(void) {
 
 
 menu_action_t input_get_action(void) {
+    /* 回到菜单/页面（非游戏态）时清掉上次引擎遗留的"按住游戏键"标志：
+     * 引擎退出那一帧若正按着键，input_mark_game_held(true) 没人再调 false ⇒
+     * wp_activity_busy() 永久为真，整机再也不进壁纸/不自动关机。 */
+    if (!input_is_game_mode()) input_mark_game_held(false);
     /* 记录最近一次动作来源 (触摸 vs 物理键/手柄), 供确认框区分
      * "底部上滑(BACK)"与"物理 BACK 键" (上滑再划一次=确认, 物理 BACK=取消) */
     s_last_action_touch = false;

@@ -1,7 +1,7 @@
 # components/wallpapers — 内置壁纸程序渲染库
 # 从 menu 组件拆出, 供 menu/桌面与 os/壁纸页 共用, 不依赖 menu 内部.
 idf_component_register(
-    SRCS "wallpapers.c" "wp_sleep.c" "wp_module_stars.c" "wp_module_lifeguide.c" "power_stat.c"
+    SRCS "wallpapers.c" "wp_power.c" "wp_sleep.c" "wp_module_stars.c" "wp_module_lifeguide.c" "power_stat.c"
     INCLUDE_DIRS "."
     # st7305: wallpapers.h 的公共接口暴露 st7305_handle_t ⇒ 必须公开
     REQUIRES st7305
